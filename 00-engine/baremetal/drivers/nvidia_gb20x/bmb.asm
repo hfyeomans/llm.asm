@@ -625,6 +625,13 @@ b0_preflight:
     say k_vram
     mov eax,ebx
     call print_dec
+    mov edi,ebx
+    call gsp_fw_heap_calc
+    mov [gsp_fw_heap],rax
+    say k_heap
+    mov rax,[gsp_fw_heap]
+    mov ecx,8
+    call print_hex
     mov edi,NV_GFW_FSP_UCODE_VERSION
     call gpu_rd32
     and eax,0xfff
@@ -3287,10 +3294,6 @@ print_version:
     mov eax,NONWPR_HEAP
     mov ecx,8
     call print_hex
-    say k_heap
-    mov eax,GSP_FW_HEAP
-    mov ecx,8
-    call print_hex
     say k_nl
     say k_allow
     lea rbx,[allow_list]
@@ -3990,6 +3993,8 @@ cfg_value: resd 1
 pcie_linkcap: resd 1
 pcie_devctl2: resd 1
 boot42: resd 1
+alignb 8
+gsp_fw_heap: resq 1
 rd_value: resd 1
 rd_errors: resd 1
 wr_value: resd 1

@@ -64,7 +64,15 @@
 ; Release-independent values (both 570 and 610).
 %define FWIMAGE_OFF 0x40                ; .fwimage file offset in both ELFs
 %define SIG_BYTES 4096                  ; .fwsignature_gb20x
-%define GSP_FW_HEAP 0x8700000           ; OG610 kernel_gsp.c:6417-6470; TG ip.py:473
+; GSP FW heap size: OG610 gsp_fw_heap.h + kernel_gsp.c:6417-6470.  OS carveout
+; + RM base + align_up(96 KiB * ceil(usable FB MiB / 1024), 1 MiB) + client
+; alloc, clamped to 280 MiB.  32 GB: 135 MiB (0x8700000); 96 GB: 141 MiB
+; (0x8D00000).  Computed at B0 from NV_VRAM_MIB (gsp_fw_heap_calc).
+%define GSP_FW_HEAP_OS 0x1600000         ; 22 MiB, LIBOS3 baremetal
+%define GSP_FW_HEAP_RM 0xE00000          ; 14 MiB, GH100/GB202 base
+%define GSP_FW_HEAP_PER_GB 0x18000       ; 96 KiB per GB of usable FB
+%define GSP_FW_HEAP_CLIENT 0x6000000     ; 96 MiB, 2048 client channels
+%define GSP_FW_HEAP_MAX 0x11800000       ; 280 MiB, non-VGPU GH100/GB202 max
 %define FRTS_BYTES 0x100000             ; NV gsp/gh100.c:163; TG ip.py:474
 %define VGA_WORKSPACE 0x20000           ; OG610 kernel_gsp_gh100.c:326
 %define COT_VERSION 2                   ; GB202: NV fsp/gb202.c:32; TG ip.py:347

@@ -163,6 +163,13 @@ def version_table(fw):
     return vals
 
 
+def gsp_fw_heap(v, vram_mib):
+    gb = (vram_mib + 1023) >> 10
+    per_gb = (v["GSP_FW_HEAP_PER_GB"] * gb + 0xFFFFF) & ~0xFFFFF
+    heap = v["GSP_FW_HEAP_OS"] + v["GSP_FW_HEAP_RM"] + per_gb + v["GSP_FW_HEAP_CLIENT"]
+    return min(heap, v["GSP_FW_HEAP_MAX"])
+
+
 def elf_section(b, name):
     shoff, = struct.unpack_from("<Q", b, 40)
     shnum, shstrndx = struct.unpack_from("<HH", b, 60)
@@ -211,6 +218,9 @@ def main():
     V = version_table(fw)
     lay = oracle_layout(root, V["QUEUE_PREFILL"])
     vals, regions = parse(transcript)
+    text = re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]", b"\n", Path(transcript).read_bytes()).decode("latin-1").replace("\r", "")
+    m = re.search(r"VRAM MiB\s+(\d+)", text)
+    vram_mib = int(m[1]) if m else 32768
     D = [vals[f"D{i}"] for i in range(10)]
     elf = (media / "GSP.ELF").read_bytes()
     img_off, img_size = elf_section(elf, ".fwimage")
@@ -229,7 +239,7 @@ def main():
     w.set("sizeOfRadix3Elf", img_size).set("sysmemAddrOfBootloader", D[6]).set("sizeOfBootloader", len(rmboot))
     w.set("bootloaderCodeOffset", desc["monitorCodeOffset"]).set("bootloaderDataOffset", desc["monitorDataOffset"])
     w.set("bootloaderManifestOffset", desc["manifestOffset"]).set("sysmemAddrOfSignature", D[5])
-    w.set("sizeOfSignature", sig_size).set("nonWprHeapSize", V["NONWPR_HEAP"]).set("gspFwHeapSize", V["GSP_FW_HEAP"])
+    w.set("sizeOfSignature", sig_size).set("nonWprHeapSize", V["NONWPR_HEAP"]).set("gspFwHeapSize", gsp_fw_heap(V, vram_mib))
     w.set("frtsSize", V["FRTS_BYTES"]).set("vgaWorkspaceSize", V["VGA_WORKSPACE"])
     w.set("pmuReservedSize", V["PMU_RESERVED"])
     expect["WPRMETA"] = w.buf

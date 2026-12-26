@@ -263,6 +263,27 @@ queue_rpc:
     ret
 %endif
 
+; gsp_fw_heap_calc(edi = usable FB MiB) -> rax = gspFwHeapSize bytes.
+; OG610 gsp_fw_heap.h + kernel_gsp.c:6417-6470: OS carveout + RM base
+; + align_up(96 KiB * ceil(usable FB MiB / 1024), 1 MiB) + client alloc,
+; clamped to the non-VGPU GH100/GB202 maximum (280 MiB).
+gsp_fw_heap_calc:
+    mov eax,edi
+    add eax,1023
+    shr eax,10                          ; GB = ceil(usable FB MiB / 1024)
+    mov ecx,eax
+    imul rcx,rcx,GSP_FW_HEAP_PER_GB
+    add rcx,0xfffff
+    and rcx,-0x100000                   ; align_up(96 KiB * GB, 1 MiB)
+    mov rax,GSP_FW_HEAP_OS
+    add rax,GSP_FW_HEAP_RM
+    add rax,GSP_FW_HEAP_CLIENT
+    add rax,rcx
+    mov rcx,GSP_FW_HEAP_MAX
+    cmp rax,rcx
+    cmova rax,rcx
+    ret
+
 ; D3: GspFwWprMeta, FMC-boot form: addresses and sizes only, FMC computes the
 ; layout (OG610 kernel_gsp_gh100.c:304-395).
 build_wpr_meta:
@@ -288,7 +309,8 @@ build_wpr_meta:
     mov [rdi+72],rax                    ; sysmemAddrOfSignature
     mov qword [rdi+80],SIG_BYTES        ; sizeOfSignature
     mov qword [rdi+104],NONWPR_HEAP     ; nonWprHeapSize
-    mov qword [rdi+128],GSP_FW_HEAP     ; gspFwHeapSize
+    mov rax,[gsp_fw_heap]
+    mov [rdi+128],rax                   ; gspFwHeapSize (gsp_fw_heap_calc at B0)
     mov qword [rdi+160],FRTS_BYTES      ; frtsSize
     mov qword [rdi+192],VGA_WORKSPACE   ; vgaWorkspaceSize
     mov dword [rdi+244],PMU_RESERVED    ; pmuReservedSize

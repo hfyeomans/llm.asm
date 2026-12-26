@@ -112,6 +112,7 @@ cases = [
     ("nogpu-iso", 2, "", "", "bmb.iso", [], "X0", "No GB202"),
     ("nogpu-img", 2, "", "", "bmb.img", [], "X0", "No GB202"),
     ("s2", 2, "-sim", SIM, "bmb.iso", ["--edu"], "X0", "S2 dry run done"),
+    ("s2-96g", 2, "-sim-vram96g", SIM + " -DSIM_VRAM_MIB=97887", "bmb.iso", ["--edu"], "X0", "S2 dry run done"),
     ("s3", 3, "-sim", SIM, "bmb.iso", ["--edu"], "X0", "PCI command after restore 0003"),
     ("s4", 4, "-sim", SIM, "bmb.iso", ["--edu"], "X1", "S4 done"),
     ("s6", 6, "-sim", SIM, "bmb.iso", ["--edu"], "X1", "S6 done"),
@@ -160,6 +161,7 @@ DUMP17_CAP = DUMP_HEAD + ["Log dump: 3 pages (KRNL 1 RM 1 INIT 1), hold 2 s each
      "0078 1AEA1E0 1AEA1E0 | 0204000000003F68 C0C4F76B1680", "00C4 1AEA310 1AEA310 | 0204000000003F68 C0C4F76B24C0"]
 # Extra transcript checks per case: (lines that must appear, lines that must not).
 extra = {
+    "s2-96g": (["gspFwHeap 08D00000"], []),
     "s4": (FLUSH_OK, ["SIM: flush page not programmed"]),
     "s6": (FLUSH_OK + ["B0 ok", "B6 ok", "FSP scratch group 2: 00000000 00000000 00000000 00000000","event 101C len 00000021 result 00000000 lockdown 01",
             "event 101C len 00000021 result 00000000 lockdown 00",

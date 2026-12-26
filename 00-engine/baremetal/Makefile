@@ -353,7 +353,7 @@ bmb-audit-all:
 # Run M1 QEMU/OVMF simulation suite (normal boot, IOMMU, RM allocs, timeout & fault unloads; zero proprietary blobs)
 BMB_SIM_JOBS ?= 4
 bmb-sim-m1: build/bmb-media-sim/stamp build/bmb-fw-sim/bmb-pins.inc
-	python3 tests/bmb_sim_suite.py --fw 610 --synth --jobs $(BMB_SIM_JOBS) --only nogpu-iso s2 s3 iommu-s3 s4 s6 s7 fault-8 fault-10 s8 s8-fault-24 s8-fault-25 s8-fault-26
+	python3 tests/bmb_sim_suite.py --fw 610 --synth --jobs $(BMB_SIM_JOBS) --only nogpu-iso s2 s2-96g s3 iommu-s3 s4 s6 s7 fault-8 fault-10 s8 s8-fault-24 s8-fault-25 s8-fault-26
 
 # Run M2 QEMU/OVMF simulation suite (S9 channels/hello/DMA + fault/unload paths; zero proprietary blobs)
 bmb-sim-m2: build/bmb-media-sim/stamp build/bmb-fw-sim/bmb-pins.inc

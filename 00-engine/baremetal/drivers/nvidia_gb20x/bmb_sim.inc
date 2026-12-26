@@ -209,8 +209,11 @@ sim_count_quiet:
 sim_h_boot:
     mov eax,SIM_BOOT
     ret
+%ifndef SIM_VRAM_MIB
+%define SIM_VRAM_MIB 32768
+%endif
 sim_h_vram:
-    mov eax,32768
+    mov eax,SIM_VRAM_MIB
     ret
 sim_h_fspver:
     mov eax,0x123
