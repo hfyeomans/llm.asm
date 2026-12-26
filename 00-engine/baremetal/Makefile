@@ -499,14 +499,25 @@ ehsim-test: build/ehsim/boot.iso
 	python3 tests/bmb_qemu.py $< build/ehsim/qemu.log --edu --timeout 120
 	grep -q 'EHSIM PASS 9/9' build/ehsim/qemu.log
 	grep -q 'sim errors: 00' build/ehsim/qemu.log
+	$(MAKE) build/ehsim-32g/boot.iso build/ehsim-96g/boot.iso
+	python3 tests/bmb_qemu.py build/ehsim-32g/boot.iso build/ehsim-32g/qemu.log --edu --mem 64G --timeout 240
+	python3 tests/bmb_qemu.py build/ehsim-96g/boot.iso build/ehsim-96g/qemu.log --edu --mem 256G --timeout 240
+	@set -e; for card in 32g 96g; do \
+		grep -q 'EHSIM PASS 9/9' build/ehsim-$$card/qemu.log; \
+		grep -q 'sim errors: 00' build/ehsim-$$card/qemu.log; \
+	done
 	@set -e; for feature in avx2 fma; do \
 		python3 tests/bmb_qemu.py $< build/ehsim/no-$$feature.log --edu --cpu max,-$$feature --timeout 60; \
 		grep -q 'EHSIM: unsupported engine CPU' build/ehsim/no-$$feature.log; \
 	done
 
-build/ehsim/BOOTX64.EFI: tests/eh_sim.asm tests/eh_simgpu.inc efi_header.inc drivers/nvidia_gb20x/gb20x_eh.inc drivers/nvidia_ga10x/r610_rpc.asm
+# 32g: RTX 5090 usable FB (bmb_sim_data.inc region 0). 96g: 97887 MiB RTX PRO 6000
+# with AllocateBuffer from the top of RAM; run with --mem 256G, RAM ends at 258 GB.
+build/ehsim-32g/BOOTX64.EFI: EHSIM_DEFS := -DSIM_FB=0x7c0000000
+build/ehsim-96g/BOOTX64.EFI: EHSIM_DEFS := -DSIM_FB=0x17e5f00000 -DSIM_HIGH=0x4080000000
+build/ehsim/BOOTX64.EFI build/ehsim-32g/BOOTX64.EFI build/ehsim-96g/BOOTX64.EFI: tests/eh_sim.asm tests/eh_simgpu.inc efi_header.inc drivers/nvidia_gb20x/gb20x_eh.inc drivers/nvidia_ga10x/r610_rpc.asm
 	mkdir -p $(@D)
-	nasm -Werror -f bin $< -o $@
+	nasm -Werror $(EHSIM_DEFS) -f bin $< -o $@
 
 # M3 engine blob (m3/): unmodified dense engine (SASS_SM120) linked
 # position-independent with m3/bm_dense_main.asm on the GB20x engine HAL.

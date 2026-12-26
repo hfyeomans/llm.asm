@@ -35,9 +35,9 @@
 %define M2_MAX 0xfe00000
 %define M2_PDE_VID 0x12
 %define M2_PDE_SYS 0x14
-%define M2_TWIN (A_PT + (M2_MAX >> 21) * 0x1000) ; 0x85000 (133 table pages)
+%define M2_TWIN 0x100000                 ; A_CTX - F_PT (256 table pages)
 %define SIM_TBASE 0x100000              ; VRAM page tables in sim_vram (< EH_FB_MIN 64 MB)
-%define SIM_INIT_TBYTES 0x27000         ; matches HW S9x M2 (39 table pages, 94 free in M2_TWIN)
+%define SIM_INIT_TBYTES 0x27000         ; matches HW S9x M2 (39 table pages, 217 free in M2_TWIN)
 %define ARENA 0x400000                  ; 4 MB stand-in arena (HAL slots end at 0x170000)
 
 ; synthetic FB: region 0 = SIM_FB bytes (carve from 64 MB), region 1 reserved
@@ -668,11 +668,22 @@ find_edu:
     mov rax,[rdi+PCI_IO_PCI_READ]
     call efi_call
     cmp dword [cfg_id],EDU_ID
-    je .found
+    je .edu
 .next:
     inc rbx
     jmp .h
-.found:
+.edu:
+%ifdef SIM_HIGH
+    mov rdi,[pci_io]
+    mov rax,[rdi+PCI_IO_MAP]
+    mov [sim_map_fn],rax
+    mov rax,SIM_HIGH
+    mov [sim_high_top],rax
+    lea rax,[sim_high_map]
+    mov [rdi+PCI_IO_MAP],rax
+    lea rax,[sim_high_alloc]
+    mov [rdi+PCI_IO_ALLOCATE_BUFFER],rax
+%endif
     mov eax,1
     pop rbx
     ret
@@ -681,6 +692,37 @@ find_edu:
     xor eax,eax
     pop rbx
     ret
+
+%ifdef SIM_HIGH
+; Firmware that lets the device's DMA go above 4 GB (OVMF's root bridge does
+; not): AllocateBuffer hands out RAM down from SIM_HIGH, Map keeps it identity.
+; MS ABI, called through the edu device's PciIo.
+sim_high_alloc:
+    mov rax,[rsp+0x28]                  ; HostAddress
+    mov edx,r8d                         ; MemoryType
+    mov r8,r9                           ; Pages
+    shl r9,12
+    mov r10,[sim_high_top]
+    sub r10,r9
+    mov [sim_high_top],r10
+    mov [rax],r10
+    mov r9,rax
+    mov ecx,2                           ; AllocateAddress
+    mov rax,[bs]
+    jmp [rax+BS_ALLOCATE_PAGES]
+sim_high_map:
+    mov rax,0x100000000
+    cmp r8,rax
+    jae .high
+    jmp [sim_map_fn]
+.high:
+    mov rax,[rsp+0x28]                  ; DeviceAddress = HostAddress
+    mov [rax],r8
+    mov rax,[rsp+0x30]                  ; Mapping
+    mov qword [rax],0
+    xor eax,eax
+    ret
+%endif
 
 ; sim_setup: arena (PciIo, as M2's), its PD4 -> PD3 -> PD2 -> PD1 chain,
 ; synthetic static info and the FB stand-in.
@@ -714,15 +756,23 @@ sim_setup:
     mov dword [m_static+STATIC_REGION_COUNT],2
     lea rdi,[m_static+STATIC_REGION_ARRAY]
     mov qword [rdi],0
-    mov qword [rdi+8],SIM_FB - 1
+    mov rax,SIM_FB - 1
+    mov [rdi+8],rax
     mov qword [rdi+16],0
     add rdi,STATIC_REGION_BYTES
-    mov qword [rdi],SIM_FB
+    mov rax,SIM_FB
+    mov [rdi],rax
     mov rax,SIM_FB + 0x1000000 - 1
     mov [rdi+8],rax
     mov qword [rdi+16],0x1000000
     ; FB stand-in: plain pages
+%ifdef SIM_HIGH
+    mov rax,SIM_HIGH - 0x40000001       ; the last 1 GB stays for AllocateBuffer
+    mov [sim_vram],rax
+    mov edi,1                           ; AllocateMaxAddress
+%else
     xor edi,edi
+%endif
     mov esi,EFI_BOOT_SERVICES_DATA
     mov edx,SIM_FB >> 12
     lea rcx,[sim_vram]
@@ -782,6 +832,10 @@ k_setup_fail: db 'sim setup failed',13,10,0
 %macro SIMGPU_BSS 0
 pci_io: resq 1
 handle_count: resq 1
+%ifdef SIM_HIGH
+sim_map_fn: resq 1
+sim_high_top: resq 1
+%endif
 handles: resq 1
 cfg_id: resd 1
 sim_err: resd 1

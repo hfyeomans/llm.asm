@@ -18,12 +18,15 @@
 ;  1 eh_init: carve from synthetic static info, pool, every mapping
 ;  2 eh_alloc: VRAM page size + alignment, CPU-mapped small -> pool, big -> 0
 ;  3 upload 40 MB + 4093 B through a 16 MB staging buffer, read back, compare
-;  4 the bytes sit in the FB stand-in at the carved FB offset
+;  4 the bytes sit in the FB stand-in at the carved FB offset; a copy to the
+;    last page of every 512 MB PD0 lands at its own FB offset
 ;  5 300 back-to-back submits: ring depth <= 32, every slot intact
 ;  6 one MEM_OP per channel, PDB = our PD4, before any new-table access
 ;  7 AVX2 + FMA + F16C enabled
 ;  8 eh_gpu_init: local memory and SET_OBJECTs as nvrm.asm steps 13-15
 ;  9 lost copy-engine work: the wait runs out, eh_guard returns -1, fault 1
+; SIM_FB sets the card (make ehsim-test also runs 32 GB and 96 GB); SIM_HIGH=end
+; of RAM makes AllocateBuffer hand out memory down from there (258 GB host).
 ; Build: make ehsim (QEMU: tests/bmb_qemu.py build/ehsim/boot.iso LOG --edu).
 
 %include "efi_header.inc"
@@ -57,6 +60,7 @@
 %define EDU_ID 0x11e81234
 %define WIDE_CHARS 160
 
+%define FB_END (SIM_FB & ~0x1fffff)
 %define UP_BYTES ((40 << 20) + 4093)
 %define EH_WAIT_MS 2000                 ; case 9 runs out in 2 s
 
@@ -188,8 +192,14 @@ entry:
     mov rax,[eh_vram_base]
     cmp rax,0x4000000
     jne .c1f
-    cmp qword [eh_vram_limit],SIM_FB
+    mov rax,FB_END
+    cmp [eh_vram_limit],rax
     jne .c1f
+%ifdef SIM_HIGH
+    mov rax,0x4000000000                ; the high placement must really happen
+    cmp [m2_dev],rax
+    jb .c1f
+%endif
     mov rax,[eh_pool_dev]
     cmp rax,[eh_raw_dev]
     jb .c1f
@@ -197,8 +207,8 @@ entry:
     mov rcx,M2_VBASE
     cmp rdx,rcx                         ; pool strictly below 4 GB (PD1[8])
     ja .c1f
-    cmp qword [m2_tbytes],SIM_INIT_TBYTES + 0x1000
-    jne .c1f                            ; 1 VRAM PD0 added in M2_TWIN
+    cmp qword [m2_tbytes],SIM_INIT_TBYTES + ((FB_END + 0x1fffffff) >> 29) * 0x1000
+    jne .c1f                            ; one VRAM PD0 per 512 MB added in M2_TWIN
     mov rdi,[sim_vram]
     add rdi,SIM_TBASE + A_PD1
     mov rax,SIM_TBASE + A_RPD0 + M2_PDE_VID
@@ -215,6 +225,19 @@ entry:
     lea rsi,[k_c1]
     mov edx,ebx
     call verdict
+    say k_where
+    mov rax,[m2_dev]
+    mov ecx,12
+    call print_hex
+    say k_pool
+    mov rax,[eh_raw_host]
+    mov ecx,12
+    call print_hex
+    say k_why
+    movzx eax,byte [eh_why]
+    mov ecx,1
+    call print_hex
+    say k_crlf
     test ebx,ebx
     jz .summary
     call sim_start
@@ -285,7 +308,13 @@ entry:
     mov rdi,[src_buf]
     mov rcx,UP_BYTES
     repe cmpsb
+    jne .c4f
+    lea rdi,[slice_run]
+    xor esi,esi
+    call eh_guard
+    cmp eax,1
     je .c4
+.c4f:
     xor ebx,ebx
 .c4:
     mov edi,4
@@ -497,6 +526,51 @@ up_run:
     pop rbx
     ret
 
+; slice_run: copy a page tagged with its FB offset to the last page of every
+; 512 MB slice, then find each tag in the FB stand-in. rax = 1 ok, 0 mismatch.
+slice_run:
+    push rbx
+    push r12
+    mov r12,FB_END
+    mov ebx,1 << 29
+.put:
+    cmp rbx,r12
+    cmova rbx,r12
+    lea rax,[rbx-0x1000]
+    mov rsi,[stage]
+    mov [rsi],rax
+    sfence
+    mov rdi,EH_VRAM_VA
+    add rdi,rax
+    mov edx,0x1000
+    call eh_dma_copy
+    cmp rbx,r12
+    je .check
+    add rbx,1 << 29
+    jmp .put
+.check:
+    mov ebx,1 << 29
+.get:
+    cmp rbx,r12
+    cmova rbx,r12
+    lea rax,[rbx-0x1000]
+    mov rdx,[sim_vram]
+    cmp [rdx+rax],rax
+    jne .bad
+    cmp rbx,r12
+    je .ok
+    add rbx,1 << 29
+    jmp .get
+.ok:
+    mov eax,1
+    jmp .out
+.bad:
+    xor eax,eax
+.out:
+    pop r12
+    pop rbx
+    ret
+
 ; burst_run: 300 compute submits of a semaphore release (value i + 1) with
 ; no wait between them; then wait for 300. rax = 1.
 burst_run:
@@ -629,10 +703,13 @@ k_wd_fail: db 'FAIL watchdog XMM preservation',13,10,0
 k_banner: db 'eh_sim: GB20x engine HAL in QEMU (SIM, edu device, no GPU)',13,10,0
 k_pass: db 'PASS ',0
 k_fail: db 'FAIL ',0
-k_c1: db '1 eh_init: carve 64-256 MB of a 256 MB FB, pool, every mapping',0
+k_c1: db '1 eh_init: carve from 64 MB to the end of FB, pool below 4 GB, every mapping',0
+k_where: db 'arena at ',0
+k_pool: db ', pool at ',0
+k_why: db ', eh_why ',0
 k_c2: db '2 eh_alloc: VRAM page size + alignment, small CPU ask -> pool, CPU-mapped weights -> 0',0
 k_c3: db '3 upload 40 MB + 4093 B via 16 MB stage, read back, equal',0
-k_c4: db '4 bytes at FB offset 64 MB of the FB stand-in',0
+k_c4: db '4 bytes at FB offset 64 MB; last page of every 512 MB slice at its own FB offset',0
 k_c5: db '5 300 back-to-back submits: ring <= 32 deep, slots intact',0
 k_c6: db '6 one MEM_OP TLB invalidate per channel (our PD4) before new-table use; walks clean',0
 k_cpu_missing: db 'EHSIM: unsupported engine CPU',13,10,0

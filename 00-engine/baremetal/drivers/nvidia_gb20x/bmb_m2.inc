@@ -268,11 +268,12 @@
 %define F_CINST 0x8000                  ; compute: instance + RAMFC, method buffer at +0x1000
 %define F_EINST 0x10000                 ; copy: same
 %define F_PT 0x100000                   ; S9l page tables, arena layout A_PD4..A_PT+ (table window, fb_page)
-%define M2_TWIN (A_PT + (M2_MAX >> 21) * 0x1000) ; largest table window: 127 page tables
+%define M2_TWIN (A_CTX - F_PT)           ; largest table window: 256 pages, M2's own tables and then
+                                        ; the engine's VRAM PD0s (gb20x_eh.inc: one per 512 MB, 192 for 96 GB)
 %define M2_RING 32                      ; GPFIFO entries
 %define M2_MTHD 0x5000
-%if F_PT < F_EINST + 0x1000 + M2_MTHD || F_PT + M2_TWIN > A_CTX
-%error F_PT table window overlaps the instance blocks or the context buffers
+%if F_PT < F_EINST + 0x1000 + M2_MTHD || A_PT + (M2_MAX >> 21) * 0x1000 > M2_TWIN
+%error F_PT table window overlaps the instance blocks or cannot hold the arena's page tables
 %endif
 %define M2_QMD5 0x500
 %define M2_CBUF 0x100

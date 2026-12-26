@@ -39,7 +39,7 @@ disassembles .text with two disassemblers and checks:
     in net_snp_efi (the SNP driver gateway), eh_guard, the TCP client's
     consumer pointers and http_handle_chat's engine pointer; indirect jumps in
     m3_enter (blob entry) and m3_gen (blob generate); AllocatePages/FreePages in
-    load_one and the M3 blob loader; firmware through net_snp_efi only from
+    load_one, the M3 blob loader and the HAL pool (eh_pool_alloc/free); firmware through net_snp_efi only from
     net_snp_* (LoadImage/StartImage only in net_snp_load_ipxe). Beyond the
     plain image: gpu_rd32/gpu_wr32 sites and PciIo Mem.Read/Write sites
     unchanged; m2_submit gains only eh_submit; fb_page gains only eh_fb_page;
@@ -264,8 +264,9 @@ allowed = {
 }
 if engine:
     pages = sorted({(f, t) for _, f, t, _ in sites if t in ("BootServices+40", "BootServices+48")})
-    check(pages and {f for f, _ in pages} <= {"load_one", "m3_blob_load", "m3_env_pages", "m3_env_free"},
-          f"engine: AllocatePages/FreePages only in load_one and the M3 blob loader {pages}")
+    check(pages and {f for f, _ in pages} <= {"load_one", "m3_blob_load", "m3_env_pages", "m3_env_free",
+                                            "eh_pool_alloc", "eh_pool_free"},
+          f"engine: AllocatePages/FreePages only in load_one, the M3 blob loader and the HAL pool {pages}")
     sites = [x for x in sites if x[2] not in ("BootServices+40", "BootServices+48")]
 unknown = [(hex(a), f, t) for a, f, t, _ in sites if "+" not in t or t.split("+")[0] not in allowed]
 check(not unknown, f"every efi_call resolves to a known object {unknown}")
@@ -581,12 +582,12 @@ if log:
         gate = next((i for i, t in enumerate(pre) if t == "test eax, 0xe00"), None)
         guards = {"4 KB aligned": "test ebx, 0xfff" in pre, "m2_fb": ref("m2_fb"), "m2_tbase": ref("m2_tbase"),
                   "m2_tbytes": ref("m2_tbytes"), "F_PT 0x100000": "add rax, 0x100000" in pre,
-                  "M2_TWIN 0x85000": "cmp rcx, 0x85000" in pre, "FB BAR length (bar_len+8)": ref("bar_len", 8),
+                  "M2_TWIN 0x100000": "cmp rcx, 0x100000" in pre, "FB BAR length (bar_len+8)": ref("bar_len", 8),
                   "WPR2 LO/HI then BAR1 block read": rd == [0x1fa824, 0x1fa828, BAR1_BLOCK],
                   "BAR1 physical gate": gate is not None and pre[gate + 1].startswith("jne")}
         check(all(guards.values()), f"fb_page checks bounds, WPR2 and BAR1 physical before any BAR1 access "
               f"{[k for k, v in guards.items() if not v]}")
-        check(0x100000 + 0x85000 <= 0x200000, "fb_page table window [F_PT, F_PT + M2_TWIN) below A_CTX")
+        check(0x100000 + 0x100000 <= 0x200000, "fb_page table window [F_PT, F_PT + M2_TWIN) below A_CTX")
         fsites = [(t, w) for _, f, t, w in sites if f == "fb_page"]
         check(sorted(t for t, _ in fsites) == ["PciIo+16", "PciIo+24"]
               and all("mov edx, 0x1" in w and "mov rcx, rbx" in w for _, w in fsites),

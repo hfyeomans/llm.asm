@@ -1,8 +1,9 @@
 """Boot a BM-B image in QEMU/OVMF (x86_64 q35, TCG) and keep the serial transcript.
 
-usage: bmb_qemu.py MEDIA LOG [--edu] [--iommu] [--leds] [--timeout S] [--key] [--mark TEXT]
+usage: bmb_qemu.py MEDIA LOG [--mem SIZE] [--edu] [--iommu] [--leds] [--timeout S] [--key] [--mark TEXT]
 
 MEDIA is bmb.iso (virtual optical drive, as on the Comet) or bmb.img (USB disk).
+--mem    guest RAM (default 2G), sparse: 256G gives q35 2 GB below 4 GB and RAM up to 258 GB
 --edu    add QEMU's edu PCI device (1234:11e8), the stand-in GPU for BMB_SIM builds
 --iommu  add intel-iommu (q35 VT-d) in front of it
 --leds   trace PS/2 keyboard LED state changes (ps2_set_ledstate) into the log
@@ -59,6 +60,7 @@ ap = argparse.ArgumentParser()
 ap.add_argument("media")
 ap.add_argument("log")
 ap.add_argument("--cpu", default="max", help="QEMU CPU model and feature flags")
+ap.add_argument("--mem", default="2G")
 ap.add_argument("--edu", action="store_true")
 ap.add_argument("--iommu", action="store_true")
 ap.add_argument("--leds", action="store_true")
@@ -73,8 +75,9 @@ ovmf_code, ovmf_vars = resolve_ovmf(a.ovmf_code, a.ovmf_vars)
 work = tempfile.mkdtemp(prefix="bmb-qemu-", dir=os.environ.get("TMPDIR"))
 vars_path = os.path.join(work, "vars.fd")
 shutil.copyfile(ovmf_vars, vars_path)
-machine = "q35,accel=tcg" + (",kernel-irqchip=split" if a.iommu else "")
-args = ["qemu-system-x86_64", "-machine", machine, "-cpu", a.cpu, "-m", "2G", "-smp", "1",
+machine = "q35,accel=tcg,memory-backend=ram" + (",kernel-irqchip=split" if a.iommu else "")
+args = ["qemu-system-x86_64", "-machine", machine, "-cpu", a.cpu, "-m", a.mem,
+        "-object", f"memory-backend-ram,id=ram,size={a.mem},reserve=off", "-smp", "1",
         "-display", "none", "-vga", "std", "-serial", "stdio", "-monitor", "none", "-net", "none",
         "-no-reboot",
         "-drive", f"if=pflash,unit=0,format=raw,readonly=on,file={ovmf_code}",

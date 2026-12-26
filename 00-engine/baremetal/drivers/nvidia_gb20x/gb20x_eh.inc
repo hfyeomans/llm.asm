@@ -11,6 +11,8 @@
 ;         4 KB page mapped at GPU VA == device address == host address (the
 ;         CPU pointer the engine holds is the GPU VA, as nvrm.asm's UVM
 ;         mapping gives it). Its first EH_TBL bytes hold our page tables.
+;         It must end below 4 GB: higher identity VAs hit GSP's range, the
+;         arena, EH_VRAM_VA or, on hosts with RAM past 256 GB, PD2[0]'s end.
 ;   VRAM  the largest unprotected static-info FB region from max(base, 64 MB)
 ;         (ga10x_m2.inc:818-866; tinygrad nvdev.py:141 does the same on
 ;         GB20x), 2 MB PTEs in PD0's low qword (gh100/dev_mmu.h:130-150,
@@ -61,6 +63,10 @@
 %define EH_SLOT 0x1000
 %define EH_SLOTS 32
 %define EH_SLOT_DW ((EH_SLOT / 4) - 6 - 5)
+%define EH_ALLOC_MAX_ADDRESS 1          ; EFI_ALLOCATE_TYPE AllocateMaxAddress
+%ifndef BS_FREE_PAGES
+%define BS_FREE_PAGES 48
+%endif
 %ifndef EH_WATCHDOG
 %define EH_WATCHDOG watchdog          ; (edi = code), as bmb.asm's
 %endif
@@ -244,7 +250,10 @@ eh_tsc_rate:
 
 ; eh_pool_alloc: PciIo AllocateBuffer + Map as m2_arena, 2 MB aligned;
 ; device address must equal the host address (identity GPU VA) and end below
-; GSP's VA window.
+; GSP's VA window. AllocateBuffer takes no address limit, and firmware may
+; place it above 4 GB once a driver (e.g. the GOP) has enabled
+; DUAL_ADDRESS_CYCLE; then the buffer goes back and AllocatePages takes one
+; below the window. Map's device == host check covers both.
 eh_pool_alloc:
     mov rax,EH_POOL + 0x200000
     shr rax,12
@@ -260,6 +269,26 @@ eh_pool_alloc:
     test rax,rax
     js .alloc_fail
     mov byte [eh_up],1
+    mov byte [eh_low],0
+    mov rax,[eh_pool_pages]
+    shl rax,12
+    add rax,[eh_raw_host]
+    mov rcx,EH_GSP_VA
+    cmp rax,rcx
+    jbe .placed
+    call eh_pool_free
+    mov rax,EH_GSP_VA - 1
+    mov [eh_raw_host],rax
+    mov edi,EH_ALLOC_MAX_ADDRESS
+    mov esi,EFI_BOOT_SERVICES_DATA
+    mov rdx,[eh_pool_pages]
+    lea rcx,[eh_raw_host]
+    boot_call BS_ALLOCATE_PAGES
+    test rax,rax
+    js .alloc_fail
+    mov byte [eh_up],1
+    mov byte [eh_low],1
+.placed:
     mov rax,[eh_pool_pages]
     shl rax,12
     mov [eh_map_bytes],rax
@@ -319,11 +348,19 @@ eh_pool_free:
     mov rax,[rdi+PCI_IO_UNMAP]
     call efi_call
 .free:
+    cmp byte [eh_low],0
+    jne .pages
     mov rdi,[pci_io]
     mov rsi,[eh_pool_pages]
     mov rdx,[eh_raw_host]
     mov rax,[rdi+PCI_IO_FREE_BUFFER]
     call efi_call
+    jmp .freed
+.pages:
+    mov rdi,[eh_raw_host]
+    mov rsi,[eh_pool_pages]
+    boot_call BS_FREE_PAGES
+.freed:
     mov byte [eh_up],0
 .out:
     ret
@@ -1171,6 +1208,7 @@ eh_wd_code: resd 1
 eh_slot_off: resd 1
 eh_why: resb 1
 eh_up: resb 1
+eh_low: resb 1                          ; pool from AllocatePages, not AllocateBuffer
 eh_inval: resb 2
 alignb 16
 eh_pd1_buf: resb 4096
