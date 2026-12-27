@@ -791,23 +791,27 @@ sim620_post_init:
     mov ebx,edx
     lea rdi,[sim_wire]
     xor eax,eax
-    mov ecx,64/8
+    mov ecx,(64+SIM620_STATIC_KV_BYTES)/8
     rep stosq
     mov dword [sim_wire+0],MCTP_MAGIC
-    mov dword [sim_wire+4],64
+    mov dword [sim_wire+4],64+SIM620_STATIC_KV_BYTES
     mov dword [sim_wire+8],MCTP_HEADER
     mov dword [sim_wire+12],NVDM_HEADER_GMCAPI
-    mov dword [sim_wire+16],40
+    mov dword [sim_wire+16],40+SIM620_STATIC_KV_BYTES
     mov dword [sim_wire+20],0
     mov eax,GMCAPI_CMD_GSP_INIT
     or eax,GMCAPI_RESPONSE_FLAG
     mov [sim_wire+24],eax
-    mov dword [sim_wire+28],0           ; response payload size
+    mov dword [sim_wire+28],SIM620_STATIC_KV_BYTES
     mov rax,[sim_gmc_seq]
     mov [sim_wire+32],rax
     mov [sim_wire+40],ebx
     mov dword [sim_wire+44],0
-    mov ecx,64
+    lea rsi,[sim620_static_kv]
+    lea rdi,[sim_wire+64]
+    mov ecx,SIM620_STATIC_KV_BYTES/8
+    rep movsq
+    mov ecx,64+SIM620_STATIC_KV_BYTES
     call sim620_push_stat
     pop rbx
     ret

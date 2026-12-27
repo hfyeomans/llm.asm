@@ -153,6 +153,41 @@ dump_vals:
     dump_v v_txseq,tx_seq,4
     dq 0
 %endif
+%if BMB_FW == 620
+; 620 GSP_INIT response NVKV: the same static config fields M1 uses.
+align 8, db 0
+sim620_static_kv:
+    dq (2 << 32) | 0x0010              ; FB_REGION_COUNT = 2
+    dq (1 << 32) | (2 << 28) | 0x1011  ; region 0 base = 0
+    dq 0
+    dq (1 << 32) | (2 << 28) | 0x1012  ; region 0 limit
+    dq 0x7bfffffff
+    dq (1 << 32) | (2 << 28) | 0x1013  ; region 0 reserved = 0
+    dq 0
+    dq (3 << 32) | 0x0012              ; region 0 flags: compressed+ISO
+    dq (1 << 32) | (2 << 28) | (1 << 16) | 0x1011 ; region 1 base
+    dq 0x7c0000000
+    dq (1 << 32) | (2 << 28) | (1 << 16) | 0x1012 ; region 1 limit
+    dq 0x7ffffffff
+    dq (1 << 32) | (2 << 28) | (1 << 16) | 0x1013 ; region 1 reserved
+    dq 0
+    dq (4 << 32) | (1 << 16) | 0x0012  ; region 1 flags: protected
+    dq (1 << 32) | (2 << 28) | 0x1010  ; FB_LENGTH
+    dq 0x800000000
+    dq (1 << 32) | (2 << 28) | 0x1020  ; BAR1_PDE_BASE = 0
+    dq 0
+    dq (1 << 32) | (2 << 28) | 0x1021  ; BAR2_PDE_BASE = 0
+    dq 0
+    dq (2 << 32) | (2 << 28) | 0x1080  ; WPR layout non-WPR heap + FRTS
+    dq 0, 0
+    dq (0xc1d00001 << 32) | 0x0ff0     ; hInternalClient
+    dq (0xc1d00002 << 32) | 0x0ff1     ; hInternalDevice
+    dq (0xc1d00003 << 32) | 0x0ff2     ; hInternalSubdevice
+    dq (24 << 32) | (3 << 28) | 0x2000 ; GPU_NAME_STRING (24 bytes)
+    db 'NVIDIA GeForce RTX 5090',0
+sim620_static_kv_end:
+SIM620_STATIC_KV_BYTES equ sim620_static_kv_end - sim620_static_kv
+%endif
 %if BMB_STEP >= 8
 k_sim_live: db 'SIM: unload with RM objects still allocated.',10,0
 k_sim_rm_unknown: db 'SIM: RPC function not modelled; no reply.',10,0

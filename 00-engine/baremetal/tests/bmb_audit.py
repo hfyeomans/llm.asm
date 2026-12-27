@@ -21,18 +21,18 @@ disassembles .text with two disassemblers and checks:
     (never a constant) value;
   - no test seam (SIM banner, edu id, DUMP strings) in the image;
   - protocol GUIDs present and absent;
-  - --probe (BMB_PROBE=1 S6 or S7 image), against the plain image of the same
-    step re-assembled from the same source: the same gpu_rd32 and gpu_wr32
+  - --probe (BMB_PROBE=1 S6, S7 or S8 image), against the plain image of the
+    same step re-assembled from the same source: the same gpu_rd32 and gpu_wr32
     call sites (function, offset, value) and PciIo call sites, so no new GPU
     access; init_fail_report without dump_gsp_state; probe_* functions call no
     GPU path and no firmware service but SetWatchdogTimer; ConOut only in
     entry, status, cls, puts and puts16, and status, cls, puts, puts16 and hold
-    start with the quiet test (S7: x0 too, sending a silent X2 to x1); no 120 s
-    watchdog re-arm from any function that runs after the marker; watchdog at
-    the marker and at the exit screen (S6 240 s and outcome + 100 s, S7 180 s
-    and outcome + 160 s); S7: the B10 polls count turns (probe_chk,
-    probe_tick); the code key in the image. Without --probe: no probe code in
-    the image.
+    start with the quiet test (S7/S8: x0 too, sending a silent X2 to x1); no
+    120 s watchdog re-arm from any function that runs after the marker;
+    watchdog at the marker and at the exit screen (S6 240 s and outcome +
+    100 s, S7 180 s and outcome + 160 s, S8 290 s and outcome + 160 s); S7/S8:
+    the B10 polls count turns (probe_chk, probe_tick); the code key in the
+    image. Without --probe: no probe code in the image.
   - --engine (S9 + M3, bmb.asm -DBMB_ENGINE, drivers/nvidia_gb20x/gb20x_m3_bmb.inc):
     re-assembled with the M3 manifest; the plain S9 image of the same source is
     the reference. Each exception the engine needs is pinned to one function:
@@ -580,14 +580,14 @@ if probe:
     check(pe == [("probe_watchdog", "BootServices+256")], f"probe functions call firmware only for SetWatchdogTimer {pe}")
     con = sorted({f for _, f, t, _ in sites if t.startswith("ConOut")})
     check(set(con) <= {"entry", "status", "cls", "puts", "puts16"}, f"ConOut call sites only in {con}")
-    first = quiet_gates(("status", "cls", "puts", "puts16", "hold") + (("x0",) if step == 7 else ()))
-    if step == 7:
+    first = quiet_gates(("status", "cls", "puts", "puts16", "hold") + (("x0",) if step >= 7 else ()))
+    if step >= 7:
         check(re.match(rf"jne 0x{addr['x1']:x}\b", first["x0"][1]) is not None, f"x0 sends a silent X2 to x1 {first['x0']}")
     # Everything that can run between the marker and probe_exit: none may re-arm the 120 s watchdog
     # (hold does, but returns at once while silent: the quiet test above).
     rearm = sorted(f for f in AFTER if f in addr and "watchdog" in calls_in(f))
     check(not rearm, f"no 120 s watchdog re-arm after the marker {rearm}")
-    if step == 7:
+    if step >= 7:
         polls = {"chk_unloaded": "probe_tick", "chk_halted": "probe_tick"}
         if fw != "620":
             polls["b10_unload"] = "probe_chk"     # 620 unload has no reply to poll
@@ -595,13 +595,14 @@ if probe:
         check(not miss, f"B10 polls count turns and keep the heartbeat (b10_unload -> probe_chk, chk_* -> probe_tick) {miss}")
         check("chk_statq" not in calls_in("b10_unload"), "b10_unload polls through probe_chk only")
 
-    wd_mark, wd_hang = (240, 100) if step == 6 else (180, 160)
+    wd_mark, wd_hang = (240, 100) if step == 6 else (290, 160) if step >= 8 else (180, 160)
     check(f"mov edi, {wd_mark:#x}" in before_call("probe_b8_start", "probe_watchdog"),
           f"watchdog {wd_mark} s at the B8 marker")
     check(f"add edi, {wd_hang:#x}" in before_call("probe_exit", "probe_watchdog", 4),
           f"exit-screen watchdog = outcome + {wd_hang} s, less the counted wait")
     key = {6: b"   20 GSP_INIT_DONE result 0         40 GSP_INIT_DONE result nonzero",
-           7: b"  120 unload reply result nonzero    140 no unload reply in 10 s"}.get(step)
+           7: b"  120 unload reply result nonzero    140 no unload reply in 10 s",
+           8: b"  180 other failure in B8            200 unload ok, M1 pass"}.get(step)
     check(key is not None and key in img, "code key in the image")
 
 if log:

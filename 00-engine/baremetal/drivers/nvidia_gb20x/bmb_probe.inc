@@ -69,9 +69,12 @@
 %if BMB_STEP == 6
 %define PROBE_HANG_S 100                ; exit-screen watchdog: code s + this
 %define PROBE_WD_B8_S 240               ; watchdog armed at the marker
-%else
+%elif BMB_STEP == 7
 %define PROBE_HANG_S 160                ; above the last outcome (160) + 20
 %define PROBE_WD_B8_S 180               ; between outcomes and exit-screen codes
+%else
+%define PROBE_HANG_S 160                ; S8: above the last outcome (280) + 20
+%define PROBE_WD_B8_S 290               ; between outcomes (140-280) and exit-screen codes (300+)
 %endif
 %define PROBE_HB_TURNS 250              ; poll turns per Scroll Lock toggle
 
@@ -195,6 +198,9 @@ probe_exit:
     push r12
     movzx eax,byte [probe_code]
     imul eax,eax,PROBE_STEP_S
+%if BMB_STEP >= 8
+    add eax,100                         ; S8: M1 can take up to 16 x 10 s; keep success > 180 s
+%endif
     mov [pb_code_s],eax
     ; Watchdog: fires code + PROBE_HANG_S s after the marker.
     mov eax,[pb_turns]
@@ -250,6 +256,11 @@ probe_exit:
     lea rdi,[k_pc_post_other]
     cmp byte [probe_code],PC_POST_OTHER
     je .name
+%if BMB_STEP >= 8
+    lea rdi,[k_pc_m_fail]
+    cmp byte [probe_code],PC_M_FAIL
+    je .name
+%endif
 %endif
     lea rdi,[k_pc_other]
 .name:
@@ -409,7 +420,7 @@ k_pb_key:
     db '   60 no GSP_INIT_DONE in 10 s       80 other failure after B8 start',10
     db '  120/140/160/180 watchdog: CPU stuck in the exit screen (outcome + 100)',10
     db '  240 watchdog: CPU stuck before B8 exit (no console, no GPU access)',10,0
-%else
+%elif BMB_STEP == 7
 k_pb_key:
     db 'PROBE image: no console output from the B8 PROBE line to the cold reset.',10
     db 'S7 seconds from the B8 PROBE line to the reset (picture lost, then POST):',10
@@ -418,6 +429,17 @@ k_pb_key:
     db '  120 unload reply result nonzero    140 no unload reply in 10 s',10
     db '  160 other failure after INIT_DONE  180 watchdog: CPU stuck before exit',10
     db '  200-320 watchdog: CPU stuck in the exit screen (outcome + 160)',10
+    db '  Codes are 20 s apart; take the largest code at or below R + 5 s.',10,0
+%else
+k_pb_key:
+    db 'PROBE image: no console output from the B8 PROBE line to the cold reset.',10
+    db 'S8 seconds from the B8 PROBE line to the reset (picture lost, then POST):',10
+    db '  140 GSP_INIT_DONE result nonzero   160 no GSP_INIT_DONE in 10 s',10
+    db '  180 other failure in B8            200 unload ok, M1 pass',10
+    db '  220 unload reply result nonzero    240 no unload reply in 10 s',10
+    db '  260 other failure after INIT_DONE  280 M1 failed, unload ok',10
+    db '  300-440 watchdog: CPU stuck in the exit screen (outcome + 160)',10
+    db '  290 watchdog: CPU stuck before the exit screen',10
     db '  Codes are 20 s apart; take the largest code at or below R + 5 s.',10,0
 %endif
 k_pb_mark: db 'B8 PROBE: console silent from here to the cold reset. Time this line.',10,0
@@ -434,6 +456,9 @@ k_pc_unload_ok: db 'unload ok, GSP halted, bus master off',0
 k_pc_unload_nz: db 'unload reply result nonzero',0
 k_pc_unload_to: db 'no unload reply in 10 s',0
 k_pc_post_other: db 'other failure after GSP_INIT_DONE 0',0
+%if BMB_STEP >= 8
+k_pc_m_fail: db 'M1 failed, unload ok',0
+%endif
 k_pb_wait: db '; B8-B10 wait ',0
 %endif
 k_pb_at: db ' ms; reset at B8+',0

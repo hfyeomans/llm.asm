@@ -46,6 +46,12 @@
 ;   120 s  unload reply result nonzero    140 s  no unload reply in 10 s
 ;   160 s  other failure after INIT_DONE  180 s  watchdog: stuck before exit
 ;   160 s + outcome  watchdog: CPU stuck in the exit screen (200 to 320)
+; BMB_PROBE=1 at S8: the same as S7 plus M1 (RM objects) between B9 and B10;
+; the M1 summary line is printed after B12 and before X2 so it stays on the
+; exit screen. S8 outcome times are offset by 100 s (140-280 s) so slow M1
+; RPC waits (up to 16 x 10 s) cannot push a successful 200 s run into another
+; outcome's window; the marker watchdog is 290 s, between the outcomes and the
+; 300-440 s outcome + 160 exit-screen watchdog range.
 ; Plain S7 (BMB_LOG, bmb_log.inc): GSP-RM takes BAR1 during B8, so the 5090
 ; console is dark from GSP-RM state load until GSP is unloaded (S6r3, S6 and
 ; S7 probes). From the B8 LOG marker line, output goes to the same 64 KiB host
@@ -70,8 +76,8 @@
 %error "BMB_STEP must be 2, 3, 4, 6, 7, 8 or 9"
 %endif
 %ifdef BMB_PROBE
-%if BMB_STEP != 6 && BMB_STEP != 7
-%error "BMB_PROBE is an S6 or S7 image"
+%if BMB_STEP != 6 && BMB_STEP != 7 && BMB_STEP != 8
+%error "BMB_PROBE is an S6, S7 or S8 image"
 %endif
 %define BMB_QUIET                       ; silent from the B8 marker (bmb_probe.inc)
 %elif BMB_STEP >= 7
@@ -559,6 +565,11 @@ run:
     jne .m2_ok
     mov byte [probe_code],PC_M_FAIL     ; S9: M1 or M2 failed, unload ok
 .m2_ok:
+%endif
+%endif
+%if BMB_STEP >= 8
+%ifndef BMB_LOG
+    call m1_summary                     ; S8 probe: keep M1 outcome on the exit screen
 %endif
 %endif
     say k_x2
@@ -2124,6 +2135,27 @@ b8_init_done:
     cmp dword [rx_wire+RX_HDR+16],0
 %endif
     jne .init_failed
+%if BMB_FW == 620
+%if BMB_STEP >= 8
+    ; The NVKV stream must fit the 48 KiB GSP_INIT response buffer and the
+    ; wire bytes queue_pop copied (last_event_len, header RX_HDR+40). An
+    ; over-limit size passes 0, so the decoder fails cleanly (M1 step 1).
+    mov edx,[rx_wire+RX_HDR+4]
+    cmp edx,GMCAPI_GSP_INIT_MAX_RESP
+    ja .nvkv_bad
+    mov eax,[last_event_len]
+    cmp eax,RX_HDR+40
+    jbe .nvkv_bad
+    sub eax,RX_HDR+40
+    cmp edx,eax
+    jbe .nvkv_ok
+.nvkv_bad:
+    xor edx,edx
+.nvkv_ok:
+    lea rsi,[rx_wire+RX_HDR+40]         ; GMCAPI GSP_INIT response NVKV
+    call m_decode_static_nvkv
+%endif
+%endif
     mov eax,1
     jmp .out
 .init_failed:

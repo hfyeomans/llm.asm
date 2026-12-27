@@ -495,6 +495,29 @@ probe7_cases = [
 ]
 PROBE7_NEVER = ["Exit X1", "Exit X2", "ResetSystem(EfiResetCold)", "Holding for capture", "Returning EFI_SUCCESS",
                 "hold 2 s each"]
+PROBE8_KEY = ["PROBE image: no console output from the B8 PROBE line to the cold reset.",
+              "S8 seconds from the B8 PROBE line to the reset (picture lost, then POST):",
+              "  140 GSP_INIT_DONE result nonzero   160 no GSP_INIT_DONE in 10 s",
+              "  180 other failure in B8            200 unload ok, M1 pass",
+              "  220 unload reply result nonzero    240 no unload reply in 10 s",
+              "  260 other failure after INIT_DONE  280 M1 failed, unload ok",
+              "  300-440 watchdog: CPU stuck in the exit screen (outcome + 160)",
+              "  290 watchdog: CPU stuck before the exit screen",
+              "  Codes are 20 s apart; take the largest code at or below R + 5 s."]
+probe8_cases = [
+    ("probe8-pass", 0, "unload ok, GSP halted, bus master off", 200,
+     ["M1 PASS (RM objects, readback, free). runlist GR0 00000001 COPY0 00000002",
+      "MAILBOX0 80000000 suspended", "RISC-V CPUCTL 00000010 halted",
+      "B10 ok: GSP_SUSPEND sent, GSP suspended, RISC-V halted.", "B11 post-unload reads"] + B11_HALTED +
+     ["CMDQ wptr 0000000A GSP rptr 0000000A STATQ wptr 0000000C CPU rptr 0000000C",
+      "PCI command after restore 0003", "X2: GSP halted, bus master off; freeing buffers."], "s8"),
+    ("probe8-mfail", 24, "M1 failed, unload ok", 280,
+     ["M1 FAIL step 3 status 00000022",
+      "MAILBOX0 80000000 suspended", "RISC-V CPUCTL 00000010 halted",
+      "B10 ok: GSP_SUSPEND sent, GSP suspended, RISC-V halted.", "B11 post-unload reads"] + B11_HALTED +
+     ["CMDQ wptr 00000005 GSP rptr 00000005 STATQ wptr 00000007 CPU rptr 00000007",
+      "PCI command after restore 0003", "X2: GSP halted, bus master off; freeing buffers."], None),
+]
 for name, fault, *_ in probe_cases:
     cases.append((name, 6, f"-sim-probe-f{fault}", f"{SIM} -DBMB_PROBE=1 -DBMB_FAULT={fault}", "bmb.iso",
                   ["--edu", "--mark", PROBE_MARK, "--timeout", "330"], "probe", ""))
@@ -503,6 +526,7 @@ for name, fault, _, reset_s, _, _ in probe7_cases:
                   ["--edu", "--mark", PROBE_MARK, "--timeout", str(reset_s + 60)], "probe", ""))
 if only:
     only += [c[5] for c in probe7_cases if c[0] in only and c[5]]
+    only += [c[5] for c in probe8_cases if c[0] in only and c[5]]
 if fw == "570":
     cases = [c for c in cases if c[1] <= 4 and not c[0].startswith("fault")]
 if fw == "620":
@@ -520,7 +544,7 @@ if fw == "620":
             "event 101C len 00000021 result 00000000 lockdown 00",
             "event 100C len 00000038 result 00000000 eng 00000000 size 00000010",
             " 50 4D 55 20 69 6E 69 74 3A 20 73 69 6D 20 6F 6B  |PMU init: sim ok|",
-            "event 00010001 len 00000000 result 00000000",
+            "event 00010001 len 000000F8 result 00000000",
             "GSP_INIT_DONE result 00000000",
             " HWCFG2 00000000 CPUCTL 00000080 MAILBOX0 00000000 MAILBOX1 00000000",
             "WPR2_HI pfb 0x1FA828 00000000 hubmmu 0x88A828 0001FFE0",
@@ -529,7 +553,7 @@ if fw == "620":
         ("s7", "", "unload ok, GSP halted, bus master off", 100,
          FLUSH_OK + ["B0 ok", "B6 ok", "event 101C len 00000021 result 00000000 lockdown 01",
                      " 50 4D 55 20 69 6E 69 74 3A 20 73 69 6D 20 6F 6B  |PMU init: sim ok|",
-                     "event 00010001 len 00000000 result 00000000",
+                     "event 00010001 len 000000F8 result 00000000",
                      "GSP_INIT_DONE result 00000000", "B9 report",
                      "CMDQ wptr 00000001 GSP rptr 00000001 STATQ wptr 00000004 CPU rptr 00000004"],
          B10_OK_620 + B11_HALTED +
@@ -601,6 +625,9 @@ if fw == "620":
                     "probe7-suspend-fail", "probe7-stuck-exit", "probe7-stuck-b8", "probe7-stuck-b10"):
             cases.append((name, 7, f"-sim-probe-f{fault}", f"{SIM} -DBMB_PROBE=1 -DBMB_FAULT={fault}", "bmb.iso",
                           ["--edu", "--mark", PROBE_MARK, "--timeout", str(reset_s + 60)], "probe", ""))
+    for name, fault, _, reset_s, *_ in probe8_cases:
+        cases.append((name, 8, f"-sim-probe8-f{fault}", f"{SIM} -DBMB_PROBE=1 -DBMB_FAULT={fault}", "bmb.iso",
+                      ["--edu", "--mark", PROBE_MARK, "--timeout", str(reset_s + 60)], "probe", ""))
 
 
 def trace_line(text):
@@ -611,13 +638,18 @@ def trace_line(text):
 def probe_check(name, raw, qout):
     """BMB_PROBE case: returns the list of failed checks."""
     s7 = name.startswith("probe7-")
+    s8p = name.startswith("probe8-")
     if s7:
         _, fault, outcome, reset_s, lines, twin = next(c for c in probe7_cases if c[0] == name)
+    elif s8p:
+        _, fault, outcome, reset_s, lines, twin = next(c for c in probe8_cases if c[0] == name)
     else:
         _, fault, outcome, reset_s, lines = next(c for c in probe_cases if c[0] == name)
+        twin = None
     bad = []
     text = re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "\n", raw).replace("\r", "")
-    bad += [f"key line missing: {k!r}" for k in (PROBE7_KEY if s7 else PROBE_KEY) if text.count(k) != 2]
+    key = PROBE8_KEY if s8p else PROBE7_KEY if s7 else PROBE_KEY
+    bad += [f"key line missing: {k!r}" for k in key if text.count(k) != 2]
     i = raw.find(PROBE_MARK)
     if i < 0:
         return bad + ["no B8 marker"]
@@ -634,8 +666,8 @@ def probe_check(name, raw, qout):
     if not qout.startswith("qemu-exit"):
         bad.append("guest did not reset")
     shown = re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "\n", after).replace("\r", "")
-    never = PROBE7_NEVER if s7 else PROBE_NEVER
-    if s7 and not twin and outcome != "other failure after GSP_INIT_DONE 0":
+    never = PROBE7_NEVER if (s7 or s8p) else PROBE_NEVER
+    if (s7 or s8p) and not twin and outcome not in ("other failure after GSP_INIT_DONE 0", "M1 failed, unload ok"):
         never = never + ["B9 report", "B10 unload", "HWCFG2", "MAILBOX0"]   # init failed
     bad += [f"after the marker: {n!r}" for n in never if n in shown]
     if outcome is None:
@@ -646,9 +678,9 @@ def probe_check(name, raw, qout):
     q = re.search(r"SIM: BAR0 reads and writes while silent: (\d+)\n", shown)
     # 620 msgq v2 links and polls its STATQ through MMIO (QUEUE_HEAD0,
     # MSGQ_TAIL0/HEAD0), so the S6 probe cannot be BAR0-silent.
-    if not s7 and (not q or (q[1] != "0" and fw != "620")):
+    if not (s7 or s8p) and (not q or (q[1] != "0" and fw != "620")):
         bad.append("BAR0 access while silent")
-    if s7:
+    if s7 or s8p:
         mine = trace_line(shown)
         want = (0, "00000000") if not twin else None
         if twin:
