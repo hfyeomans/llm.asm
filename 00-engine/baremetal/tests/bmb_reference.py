@@ -250,12 +250,13 @@ def main():
     text = re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]", b"\n", Path(transcript).read_bytes()).decode("latin-1").replace("\r", "")
     m = re.search(r"VRAM MiB\s+(\d+)", text)
     vram_mib = int(m[1]) if m else 32768
-    D = [vals[f"D{i}"] for i in range(10)]
+    D = [vals[f"D{i:02d}"] for i in range(12 if fw == 620 else 10)]
     elf = (media / "GSP.ELF").read_bytes()
     img_off, img_size = elf_section(elf, ".fwimage")
     sig_off, sig_size = elf_section(elf, ".fwsignature_gb20x")
     rmboot = (media / "RMBOOT.BIN").read_bytes()
     rmdesc = (media / "RMDESC.BIN").read_bytes()
+    ucodes = (media / "UCODES.BIN").read_bytes() if fw == 620 else b""
     desc = {f: struct.unpack_from("<I", rmdesc, lay[f"RM_RISCV_UCODE_DESC.{f}"][0])[0]
             for f in ("appVersion", "manifestOffset", "monitorDataOffset", "monitorCodeOffset")}
     frames = (img_size + 4095) // 4096
@@ -306,6 +307,8 @@ def main():
             a.set("messageQueueInitArguments.queueElementAlign", lay["QUEUE_ELEMENT_ALIGN"])
     if a.has("rmStateMonitorBufferArgs"):
         a.set("rmStateMonitorBufferArgs", struct.pack("<QQ", D[7] + 195 * 4096, 4096))
+    if fw == 620:
+        a.set("bindataArgs", struct.pack("<QQ", D[11], len(ucodes)))
     expect["RMARGS"] = a.buf
 
     logs = [("LOGINIT", 1, 16), ("LOGINTR", 17, 64), ("LOGRM", 81, 64), ("LOGMNOC", 145, 16),
@@ -328,6 +331,18 @@ def main():
     expect["RADIXMID"] = b"".join(struct.pack("<Q", D[4] + 8192 + i * 4096) for i in range(leaves))
     expect["RADIXLEAF0"] = struct.pack("<2Q", D[3] + 4096, D[3] + 8192)
     expect["RADIXLAST"] = struct.pack("<Q", D[3] + 4096 * frames)
+    if fw == 620:
+        uframes = (len(ucodes) + 4095) // 4096
+        uleaves = (uframes + 511) // 512
+        umid = (uleaves + 511) // 512
+        uradix_pages = 1 + umid + uleaves
+        udata = D[11] + uradix_pages * 4096
+        uleaf = D[11] + (1 + umid) * 4096
+        expect["BINDROOT"] = struct.pack("<2Q", D[11] + 4096, 0)
+        expect["BINDMID"] = b"".join(struct.pack("<Q", uleaf + i * 4096) for i in range(uleaves))
+        expect["BINDLEAF0"] = struct.pack("<2Q", udata, udata + 4096)
+        expect["BINDLAST"] = struct.pack("<Q", udata + (uframes - 1) * 4096)
+        expect["BINDDATA"] = ucodes[:16]
     expect["SIG"] = elf[sig_off:sig_off + 32]
     expect["QPTE"] = struct.pack("<2Q", D[9], D[9] + 4096)
     expect["QPTELAST"] = struct.pack("<Q", D[9] + (qpages - 1) * 4096)
@@ -447,6 +462,8 @@ def main():
         "appVersion": (desc["appVersion"] == 0, desc["appVersion"]),
         "cot size": (lay["NVDM_PAYLOAD_COT"][0] == 860, lay["NVDM_PAYLOAD_COT"][0]),
     }
+    if fw == 620:
+        checks["ucodes"] = (len(ucodes) == V["UCODES_BYTES"], len(ucodes))
     for name, (ok, shown) in checks.items():
         print(f"{'PASS' if ok else 'FAIL'} version table {name}: {shown}")
         fails += not ok

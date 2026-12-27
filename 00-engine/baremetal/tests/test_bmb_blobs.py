@@ -2,11 +2,13 @@
 """Check the GB202 bindata extractor against known trees.
 
   test_bmb_blobs.py OGKM_610 [--ogkm620 OGKM_620] [--ogkm570 OGKM_570]
+                    [--ucodes PATH]
 
 610: every pinned array matches its size and sha256, and the GspRmBoot
 descriptor decodes to the offsets BM-B writes into GspFwWprMeta.
 620 (NvU64 arrays): same sizes and descriptor offsets, descriptor version 7
-(96 bytes), FMC public key identical to 610's.
+(96 bytes), FMC public key identical to 610's. With --ucodes, also check the
+620 UCODES.BIN (ucodes_ga10x.bin) pin.
 570 (unaligned NvU8 arrays): every pinned array matches.
 """
 import argparse
@@ -22,7 +24,7 @@ import bmb_blobs as B
 def pinned(tree, fw):
     sources = {B.FMC: B.bindata(tree, B.FMC), B.BOOT: B.bindata(tree, B.BOOT)}
     for name, source, size, digest in B.PINS[fw]["files"]:
-        if source == "elf":
+        if source in ("elf", "ucodes"):
             continue
         data = sources[source[0]][source[1]][0]
         assert len(data) == size, (fw, name, len(data), size)
@@ -57,6 +59,10 @@ def main(args):
         assert len(raw) == 96 and d620 == dict(d610, version=7), d620
         assert s620[B.BOOT]["UCODE_DESC_PROD"][0] == raw
         print("620 NvU64 arrays, pins, pkey and desc offsets ok", d620)
+    if args.ucodes:
+        _, source, size, digest = next(f for f in B.PINS["620"]["files"] if f[1] == "ucodes")
+        got = B.check("UCODES.BIN", args.ucodes, size, digest)
+        print(f"620 UCODES.BIN {got[0]} B sha256 ok")
     if args.ogkm570:
         s570 = pinned(args.ogkm570, "570")
         print("570 desc", desc(s570[B.BOOT]["UCODE_DESC_PROD"][0]))
@@ -68,4 +74,5 @@ if __name__ == "__main__":
     ap.add_argument("ogkm610")
     ap.add_argument("--ogkm620")
     ap.add_argument("--ogkm570")
+    ap.add_argument("--ucodes")
     main(ap.parse_args())

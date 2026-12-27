@@ -80,6 +80,8 @@ k_sim_cot: db 'SIM: FSP took a well-formed COT (217 dwords, tail 864).',10,0
 k_sim_bad_cot: db 'SIM: FSP saw a malformed COT; no reply.',10,0
 k_sim_prefill: db 'SIM: GSP read SET_SYSTEM_INFO and SET_REGISTRY from the CMDQ.',10,0
 k_sim_gmc_init: db 'SIM: GSP took GMCAPI GSP_INIT (NVKV) from the CMDQ.',10,0
+k_sim_bindata_ok: db 'SIM: bindata radix3 maps UCODES (NVUCODES).',10,0
+k_sim_bindata_bad: db 'SIM: bindataArgs or its radix3 does not map NVUCODES; GSP_INIT stalls.',10,0
 k_sim_bad_prefill: db 'SIM: CMDQ pre-fill missing or FALCON_OS nonzero; no events.',10,0
 k_sim_bad_unload: db 'SIM: no UNLOADING_GUEST_DRIVER on the CMDQ.',10,0
 k_sim_flush_ok: db 'SIM: flush page programmed HI then LO with the D11 device address before the first FSP write.',10,0
@@ -93,7 +95,7 @@ k_sim_b8_hash: db ' accesses, hash ',0
 k_dumpv: db 'DUMPV ',0
 k_dumpb: db 'DUMPB ',0
 k_dump_end: db 'DUMPEND',10,0
-dump_dname: db 'D?',0
+dump_dname: db 'D00',0
 dump_lname: db 'LOG?',0
 dump_ename: db 'END?',0
 dn_fmc: db 'FMCPARAMS',0
@@ -104,6 +106,13 @@ dn_root: db 'RADIXROOT',0
 dn_mid: db 'RADIXMID',0
 dn_leaf0: db 'RADIXLEAF0',0
 dn_leafn: db 'RADIXLAST',0
+%if BMB_FW == 620
+dn_broot: db 'BINDROOT',0
+dn_bmid: db 'BINDMID',0
+dn_bleaf0: db 'BINDLEAF0',0
+dn_bleafn: db 'BINDLAST',0
+dn_bdata: db 'BINDDATA',0
+%endif
 dn_sig: db 'SIG',0
 dn_qpte: db 'QPTE',0
 dn_qpten: db 'QPTELAST',0

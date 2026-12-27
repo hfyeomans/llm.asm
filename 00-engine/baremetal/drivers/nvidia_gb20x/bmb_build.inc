@@ -69,6 +69,48 @@ build_radix3:
     pop rbx
     ret
 
+%if BMB_FW == 620
+; D12: 620 bindata. One buffer holds the radix3 pages (root, mid, leaves) at
+; offset 0 and the UCODES pages after them, the layout OGKM kgspCreateRadix3
+; builds (kernel_gsp.c:7781-7890). bindataArgs.radix3 points at the root and
+; leaf entries point at the UCODES pages. Returns eax = 1 ok.
+build_bindata_radix3:
+    push rbx
+    mov edi,EFI_BOOT_SERVICES_DATA
+    mov esi,UCODES_FRAMES*8
+    lea rdx,[frame_list]
+    boot_call BS_ALLOCATE_POOL
+    test rax,rax
+    js .fail
+    mov rdi,[frame_list]
+    mov rax,[buf_dev+8*D12]
+    add rax,BINDATA_DATA_OFF
+    mov ecx,UCODES_FRAMES
+.frame:
+    stosq
+    add rax,4096
+    dec ecx
+    jnz .frame
+    mov rdi,[buf_host+8*D12]
+    mov esi,BINDATA_RADIX_PAGES*4096
+    mov rdx,[buf_dev+8*D12]
+    mov rcx,[frame_list]
+    mov r8d,UCODES_FRAMES
+    call radix3_build
+    mov rbx,rax
+    mov rdi,[frame_list]
+    boot_call BS_FREE_POOL
+    xor eax,eax
+    cmp rbx,BINDATA_RADIX_PAGES*4096
+    sete al
+    pop rbx
+    ret
+.fail:
+    xor eax,eax
+    pop rbx
+    ret
+%endif
+
 ; D8: LIBOS init arguments (8 log regions + RMARGS) and log buffers whose
 ; first qword is the put pointer, followed by one PTE per page.
 build_libos:
@@ -157,7 +199,10 @@ build_rmargs:
     add rax,D8_RMMON*4096
     mov [rdi+136],rax                   ; rmStateMonitorBufferArgs.pa
     mov qword [rdi+144],4096            ; rmStateMonitorBufferArgs.size
-    ; bindataArgs @152, vbiosOverrideArgs @168, ctxswDumpArgs @184 zero
+    mov rax,[buf_dev+8*D12]
+    mov [rdi+152],rax                   ; bindataArgs.radix3 (D12 root)
+    mov qword [rdi+160],UCODES_BYTES    ; bindataArgs.size
+    ; vbiosOverrideArgs @168, ctxswDumpArgs @184 zero
 %else
     mov rdi,[buf_host+8*D9]
     mov rax,[buf_dev+8*D10]

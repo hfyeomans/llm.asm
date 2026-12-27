@@ -42,6 +42,10 @@
 %define FW_VERSION_BYTES 10             ; .fwversion "620.70.10",0
 %define GSP_ELF_BYTES 18266264
 %define FWIMAGE_BYTES 18214912          ; .fwimage (0x115F000), file offset FWIMAGE_OFF
+; 620 GSP-RM reads its ucodes bindata through GSP_ARGUMENTS_CACHED.bindataArgs
+; (OGKM 620 osinit.c requires ucodes_ga10x.bin). The file is an NVUCODES
+; archive, 56,128,512 bytes (13,704 pages).
+%define UCODES_BYTES 56128512
 %define FMC_BYTES 287304
 %define RMBOOT_BYTES 290816
 %define RMDESC_BYTES 96                 ; RM_RISCV_UCODE_DESC v7
@@ -111,6 +115,9 @@
 %define FWIMAGE_BYTES 8192
 %define FMC_BYTES 4096
 %define RMBOOT_BYTES 4096
+%if BMB_FW == 620
+%define UCODES_BYTES 2101248            ; 513 pages: two radix leaves (bmb_blobs.py synth)
+%endif
 %endif
 
 ; Queue / transport layout. 610 (and 570 S2-S4) uses msgq v1: 16-byte element
@@ -174,3 +181,14 @@
 ; GSP.ELF is read at host+ELF_SHIFT so that .fwimage starts on a page.
 %define ELF_SHIFT (4096 - FWIMAGE_OFF)
 %define ELF_PAGES ((ELF_SHIFT + GSP_ELF_BYTES + 4095) / 4096)
+; 620 D12 bindata: one buffer holding the radix3 pages (root, mid, leaves)
+; followed by the UCODES pages, the layout OGKM kgspCreateRadix3 builds.
+%if BMB_FW == 620
+%define UCODES_FRAMES ((UCODES_BYTES + 4095) / 4096)
+%define BINDATA_LEAF ((UCODES_FRAMES + 511) / 512)
+%define BINDATA_MID ((BINDATA_LEAF + 511) / 512)
+%define BINDATA_RADIX_PAGES (1 + BINDATA_MID + BINDATA_LEAF)
+%define BINDATA_PAGES (BINDATA_RADIX_PAGES + UCODES_FRAMES)
+%define BINDATA_DATA_OFF (BINDATA_RADIX_PAGES * 4096)
+%define BINDATA_LEAF_OFF ((1 + BINDATA_MID) * 4096)
+%endif
