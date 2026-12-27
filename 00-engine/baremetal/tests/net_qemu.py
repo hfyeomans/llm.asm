@@ -18,6 +18,7 @@ Prints the exit kind; writes the serial transcript (ANSI escapes kept) to LOG.
 """
 import argparse
 import os
+import re
 import selectors
 import shutil
 import subprocess
@@ -85,7 +86,17 @@ for i, model in enumerate(a.nic or ["e1000"]):
     fwd = f",hostfwd=tcp:127.0.0.1:{a.fwd}-:8080" if a.fwd and i == 0 else ""
     net += ["-netdev", f"user,id=n{i}{fwd}",
             "-device", f"{model},netdev=n{i},mac=52:54:00:12:34:5{6 + i}" + ("" if a.rom else ",romfile=")]
-args = ["qemu-system-x86_64", "-machine", "q35,accel=tcg", "-cpu", "max", "-m", a.mem, "-smp", "1",
+mem = a.mem.strip()
+if re.fullmatch(r"\d+", mem):
+    mem += "M"                            # QEMU -m defaults to MiB; backend size needs the unit
+mm = re.fullmatch(r"(\d+)([KMGTP]?)", mem, re.I)
+unit = 1024 ** {"": 0, "K": 1, "M": 2, "G": 3, "T": 4, "P": 5}[mm[2].upper()] if mm else 0
+sparse = bool(mm) and int(mm[1]) * unit > 8 * 1024 ** 3
+machine = "q35,accel=tcg" + (",memory-backend=ram" if sparse else "")
+args = ["qemu-system-x86_64", "-machine", machine, "-cpu", "max", "-m", mem]
+if sparse:
+    args += ["-object", f"memory-backend-ram,id=ram,size={mem},reserve=off"]
+args += ["-smp", "1",
         "-display", "none", "-vga", "std", "-serial", "stdio", "-monitor", "none", "-no-reboot",
         *net,
         *(["-object", f"filter-dump,id=pcap0,netdev=n0,file={a.pcap}"] if a.pcap else []),

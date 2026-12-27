@@ -7,6 +7,8 @@ cleanly via 'q', and asserts:
   - sim errors == 00
   - vram_qmd == QMDs, vram_cbuf == QMDs, vram_prog == QMDs, sys_nonvram == 0
   - HTTP 200 completion response with valid OpenAI JSON structure.
+Runs twice: the 512 MiB FB / 2 GiB host case and the Quorra 96 GiB FB / 258 GiB
+host case (SIM_HIGH places AllocateBuffer at the top of RAM first).
 """
 import http.server
 import json
@@ -99,49 +101,58 @@ def main():
     subprocess.check_call([sys.executable, str(BM_DIR / "tests/mk_synth_qwen35.py"), str(synth_gguf)])
     gguf_bytes = synth_gguf.read_bytes()
 
+    cases = [
+        ("M5SIM", "-m5sim",
+         "-DBM_M3SIM -DBM_M5 -DSIM_FB=0x20000000 -DWD_RUN_S=1800", "2G", 18082),
+        ("M5SIM-96G", "-m5sim96g",
+         "-DBM_M3SIM -DBM_M5 -DSIM_FB=0x17e5f00000 -DSIM_HIGH=0x4080000000 -DWD_RUN_S=1800",
+         "256G", 18083),
+    ]
     srv, port, hits = start_gguf_server(gguf_bytes)
     try:
-        subprocess.check_call([
-            "make", "-C", str(BM_DIR),
-            "bmload",
-            "BMLOAD_TAG=-m5sim",
-            f"BMLOAD_SERVER=10.0.2.2:{port}",
-            f"BMLOAD_FILES={synth_gguf}",
-            "BMLOAD_DEFS=-DBM_M3SIM -DBM_M5 -DSIM_FB=0x20000000 -DWD_RUN_S=1800",
-        ])
-        iso = BM_DIR / "build/bmload-m5sim/boot.iso"
-        log = BM_DIR / "build/bmload-m5sim/qemu.log"
-        fwd_port = 18082
-        http_cmd = f"{sys.executable} {BM_DIR / 'tests/m5sim_qemu_test.py'} --check-http http://127.0.0.1:{fwd_port} {log}"
-        subprocess.check_call([
-            sys.executable, str(BM_DIR / "tests/net_qemu.py"),
-            str(iso), str(log),
-            "--nic", "e1000", "--rom", "--edu", "--mem", "2G", "--fwd", str(fwd_port),
-            "--on", "M5 SERVING /v1/chat/completions",
-            "--run", http_cmd,
-            "--send", "q",
-            "--until", "ResetSystem(cold)",
-            "--timeout", "180",
-        ])
-        txt = clean_log(log)
-        assert hits, "host GGUF server received no GET request"
-        m = re.search(
-            r"M5SIM m3_run (\d+) sim errors ([0-9A-Fa-f]{2}) QMDs (\d+) "
-            r"vram_qmd (\d+) vram_cbuf (\d+) vram_prog (\d+) sys_nonvram (\d+)",
-            txt,
-        )
-        assert m, f"missing M5SIM summary line in log:\n{txt[-2000:]}"
-        rc_val, errs, qmds, vqmd, vcbuf, vprog, sys_nv = (
-            int(m[1]), m[2], int(m[3]), int(m[4]), int(m[5]), int(m[6]), int(m[7])
-        )
-        assert rc_val == 1, f"expected m3_run=1 (clean key stop), got {rc_val}\n{txt[-1500:]}"
-        assert errs == "00", f"expected sim errors 00, got {errs}\n{txt[-1500:]}"
-        assert qmds > 0 and vqmd == qmds and vcbuf == qmds and vprog == qmds, (
-            f"VRAM QMD counter mismatch: QMDs={qmds} vram_qmd={vqmd} vram_cbuf={vcbuf} vram_prog={vprog}"
-        )
-        assert sys_nv == 0, f"expected sys_nonvram 0, got {sys_nv}"
-        print(f"PASS M5SIM QEMU e2e: m3_run={rc_val}, sim errors {errs}, "
-              f"VRAM QMDs={vqmd}/{qmds}, cbuf={vcbuf}/{qmds}, prog={vprog}/{qmds}, sys_nonvram={sys_nv}")
+        for name, tag, defs, mem, fwd_port in cases:
+            hits.clear()
+            subprocess.check_call([
+                "make", "-C", str(BM_DIR),
+                "bmload",
+                f"BMLOAD_TAG={tag}",
+                f"BMLOAD_SERVER=10.0.2.2:{port}",
+                f"BMLOAD_FILES={synth_gguf}",
+                f"BMLOAD_DEFS={defs}",
+            ])
+            iso = BM_DIR / f"build/bmload{tag}/boot.iso"
+            log = BM_DIR / f"build/bmload{tag}/qemu.log"
+            http_cmd = f"{sys.executable} {BM_DIR / 'tests/m5sim_qemu_test.py'} --check-http http://127.0.0.1:{fwd_port} {log}"
+            subprocess.check_call([
+                sys.executable, str(BM_DIR / "tests/net_qemu.py"),
+                str(iso), str(log),
+                "--nic", "e1000", "--rom", "--edu", "--mem", mem, "--fwd", str(fwd_port),
+                "--on", "M5 SERVING /v1/chat/completions",
+                "--run", http_cmd,
+                "--send", "q",
+                "--until", "ResetSystem(cold)",
+                "--timeout", "180",
+            ])
+            txt = clean_log(log)
+            assert hits, f"{name}: host GGUF server received no GET request"
+            m = re.search(
+                r"M5SIM m3_run (\d+) sim errors ([0-9A-Fa-f]{2}) QMDs (\d+) "
+                r"vram_qmd (\d+) vram_cbuf (\d+) vram_prog (\d+) sys_nonvram (\d+)",
+                txt,
+            )
+            assert m, f"{name}: missing M5SIM summary line in log:\n{txt[-2000:]}"
+            rc_val, errs, qmds, vqmd, vcbuf, vprog, sys_nv = (
+                int(m[1]), m[2], int(m[3]), int(m[4]), int(m[5]), int(m[6]), int(m[7])
+            )
+            assert rc_val == 1, f"{name}: expected m3_run=1 (clean key stop), got {rc_val}\n{txt[-1500:]}"
+            assert errs == "00", f"{name}: expected sim errors 00, got {errs}\n{txt[-1500:]}"
+            assert qmds > 0 and vqmd == qmds and vcbuf == qmds and vprog == qmds, (
+                f"{name}: VRAM QMD counter mismatch: QMDs={qmds} vram_qmd={vqmd} "
+                f"vram_cbuf={vcbuf} vram_prog={vprog}"
+            )
+            assert sys_nv == 0, f"{name}: expected sys_nonvram 0, got {sys_nv}"
+            print(f"PASS {name} QEMU e2e: m3_run={rc_val}, sim errors {errs}, "
+                  f"VRAM QMDs={vqmd}/{qmds}, cbuf={vcbuf}/{qmds}, prog={vprog}/{qmds}, sys_nonvram={sys_nv}")
     finally:
         srv.shutdown()
 

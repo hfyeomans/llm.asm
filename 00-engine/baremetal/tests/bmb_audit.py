@@ -9,7 +9,8 @@ disassembles .text with two disassemblers and checks:
   - every efi_call site, by object and slot, against the per-object allow-list
     (PciIo Mem.Write only inside gpu_wr32 and only from S4; no Pci.Write, Io.*,
     CopyMem, SetBarAttributes; Attributes only in bm_save (Get), bm_enable
-    (Enable BUS_MASTER), bm_restore (Disable BUS_MASTER); File.Open read-only; no
+    (Enable BUS_MASTER), bm_restore (Disable BUS_MASTER), and the engine HAL's
+    eh_pool_alloc (Get/Disable/Enable DUAL_ADDRESS_CYCLE); File.Open read-only; no
     ExitBootServices; RuntimeServices only ResetSystem, only from S4);
   - every gpu_wr32 call site with its offset and value against this step's
     allow-list, and the allow-list table bytes against the step inventory and
@@ -277,10 +278,110 @@ want_memw = [] if step < 4 else ["gpu_wr32"] + (["fb_page"] if step >= 9 else []
 check(sorted(f for _, f in memw) == sorted(want_memw),
       f"PciIo Mem.Write sites: {memw} (S2/S3: none; S4+: one, in gpu_wr32; S9: and one in fb_page, BAR1)")
 attr = [(f, w) for a, f, t, w in sites if t == "PciIo+120"]
-want_attr = {"bm_save": "mov esi, 0x0", "bm_enable": "mov esi, 0x2", "bm_restore": "mov esi, 0x3"}
-attr_ok = all(f in want_attr and any(x.replace("xor esi, esi", "mov esi, 0x0") == want_attr[f] for x in w) for f, w in attr)
-check(attr_ok and Counter(f for f, _ in attr) == Counter(["bm_save"] + (["bm_enable", "bm_restore"] if step >= 3 else [])),
-      f"Attributes only in {sorted(Counter(f for f, _ in attr))} with Get/Enable/Disable")
+core_attr = [(f, w) for f, w in attr if f != "eh_pool_alloc"]
+
+
+def attr_call(w):
+    """Final (operation, attributes) reaching one PciIo->Attributes call.
+
+    Tracks esi/edx through the preceding window. Any instruction that can
+    write either register through an alias (rsi/si/sil, rdx/dx/dl/dh), a
+    string move/load/compare (rsi advances), or an implicit result (cdq, cwd,
+    cqo, cpuid, rdtsc, rdtscp, xgetbv, rdmsr, rdpmc, rdpru, cmpxchg8b/16b,
+    and one-operand mul/div/idiv/imul) returns None so the audit rejects the
+    image rather than trusting an earlier assignment. Only `mov esi/edx,
+    0x<imm>` and self-`xor esi/edx` are tracked.
+    """
+    aliases = {"esi": "esi", "rsi": "esi", "si": "esi", "sil": "esi",
+               "edx": "edx", "rdx": "edx", "dx": "edx", "dl": "edx", "dh": "edx"}
+    # First operand is read, not written (or the instruction writes no GPR).
+    no_write_first = {
+        "bt", "call", "cli", "clflush", "cmp", "fxsave", "fxrstor", "hlt",
+        "int", "int3", "invlpg", "jmp", "lfence", "lgdt", "lidt", "lldt",
+        "ltr", "mfence", "nop", "pause", "prefetchnta", "prefetcht0",
+        "prefetcht1", "prefetcht2", "prefetchw", "push", "ret", "sfence",
+        "sti", "test", "ud2", "wbinvd", "xrstor", "xsave", "xsaveopt",
+    }
+    implicit_edx = {
+        "cdq", "cwd", "cqo", "cpuid", "rdtsc", "rdtscp", "xgetbv",
+        "rdmsr", "rdpmc", "rdpru", "cmpxchg8b", "cmpxchg16b",
+    }
+    implicit_rdx_1op = {"mul", "div", "idiv", "imul"}
+    string_writes_rsi = {
+        "movs", "movsb", "movsw", "movsd", "movsq",
+        "lods", "lodsb", "lodsw", "lodsd", "lodsq",
+        "cmps", "cmpsb", "cmpsw", "cmpsd", "cmpsq",
+    }
+    multi_dest = {"mulx"}          # writes both of its first two operands
+
+    def alias(operand):
+        return aliases.get(operand.strip())
+
+    regs = {"esi": None, "edx": None}
+    for ins in w:
+        toks = ins.split()
+        if not toks:
+            continue
+        op, args = toks[0], " ".join(toks[1:])
+        if op in ("rep", "repe", "repz", "repne", "repnz", "lock"):
+            if not args:
+                return None
+            parts = args.split(None, 1)
+            op, args = parts[0], (parts[1] if len(parts) > 1 else "")
+        ops = [x.strip() for x in args.split(",")] if args.strip() else []
+        if op in implicit_edx:
+            return None
+        if op in implicit_rdx_1op and len(ops) <= 1:
+            return None
+        if op in string_writes_rsi and not any("xmm" in x for x in ops):
+            return None
+        if op in multi_dest and any(alias(x) for x in ops[:2]):
+            return None
+        written = set()
+        if op in ("xchg", "xadd") and len(ops) >= 2:
+            written.update(filter(None, (alias(ops[0]), alias(ops[1]))))
+        elif op not in no_write_first and ops:
+            written.add(alias(ops[0]))
+        written.discard(None)
+        if not written:
+            continue
+        dst = ops[0] if ops else ""
+        if dst in regs and len(ops) == 2:
+            if op == "mov":
+                mm = re.fullmatch(r"0x([0-9a-f]+)", ops[1])
+                if not mm:
+                    return None
+                regs[dst] = int(mm[1], 16)
+                continue
+            if op == "xor" and ops[1] == dst:
+                regs[dst] = 0
+                continue
+        return None
+    if regs["esi"] is None or regs["edx"] is None:
+        return None
+    return (f"mov esi, 0x{regs['esi']:x}", f"mov edx, 0x{regs['edx']:x}")
+
+
+want_attr = {"bm_save": ("mov esi, 0x0", "mov edx, 0x0"),
+             "bm_enable": ("mov esi, 0x2", "mov edx, 0x400"),
+             "bm_restore": ("mov esi, 0x3", "mov edx, 0x400")}
+attr_ok = all(f in want_attr and attr_call(w) == want_attr[f] for f, w in core_attr)
+core_attr_ok = Counter(f for f, _ in core_attr) == Counter(["bm_save"] + (["bm_enable", "bm_restore"] if step >= 3 else []))
+
+
+eh_attr = [(f, w) for f, w in attr if f == "eh_pool_alloc"]
+if engine:
+    # eh_pool_alloc clears DUAL_ADDRESS_CYCLE (0x8000) for the low pool retry,
+    # then restores it after Map. No other attribute may be touched.
+    want_eh = Counter([("mov esi, 0x0", "mov edx, 0x0"),
+                       ("mov esi, 0x3", "mov edx, 0x8000"),
+                       ("mov esi, 0x2", "mov edx, 0x8000")])
+    eh_attr_ok = Counter(attr_call(w) for _, w in eh_attr) == want_eh
+else:
+    eh_attr_ok = not eh_attr
+check(attr_ok and core_attr_ok and eh_attr_ok,
+      f"Attributes only in {sorted(Counter(f for f, _ in attr))} with Get/Enable/Disable"
+      + (" (eh_pool_alloc: DUAL_ADDRESS_CYCLE Get/Disable/Enable)" if engine else ""))
 bm = [w for a, f, t, w in sites if f == "bm_enable"]
 check(all(any("mov edx, 0x400" == x for x in w) for w in bm), "bm_enable enables EFI_PCI_IO_ATTRIBUTE_BUS_MASTER (0x400) only")
 bmr = [w for a, f, t, w in sites if f == "bm_restore"]

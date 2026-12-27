@@ -63,6 +63,18 @@
 %define EH_SLOT 0x1000
 %define EH_SLOTS 32
 %define EH_SLOT_DW ((EH_SLOT / 4) - 6 - 5)
+%ifndef PCI_IO_ATTRIBUTES
+%define PCI_IO_ATTRIBUTES 120
+%endif
+%ifndef ATTR_GET
+%define ATTR_GET 0
+%endif
+%ifndef ATTR_ENABLE
+%define ATTR_ENABLE 2
+%endif
+%ifndef ATTR_DISABLE
+%define ATTR_DISABLE 3
+%endif
 %ifndef ATTR_DUAL_ADDRESS_CYCLE
 %define ATTR_DUAL_ADDRESS_CYCLE 0x8000  ; EFI_PCI_IO_ATTRIBUTE_DUAL_ADDRESS_CYCLE
 %endif

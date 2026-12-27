@@ -268,8 +268,17 @@ bmload-test: tests/bmload_qemu_test.py
 # BM-B firmware inputs (GB202 GSP boot + M1 RM objects, see drivers/nvidia_gb20x).
 # Firmware blobs come from local user downloads and are written under build/ only.
 BMB_FW ?= 610
+ifeq ($(BMB_FW),620)
+# Quorra 620.70.10 inputs; override BMB_OGKM / BMB_GSP for other paths.
+BMB_OGKM ?= build/open-gpu-kernel-modules-620.70.10
+BMB_GSP ?= /lib/firmware/nvidia/620.70.10/gsp_ga10x.bin
+else ifeq ($(BMB_FW),570)
+BMB_OGKM ?= build/open-gpu-kernel-modules-570.144
+BMB_GSP ?= /lib/firmware/nvidia/570.144/gsp_ga10x.bin
+else
 BMB_OGKM ?= $(NVIDIA)
 BMB_GSP ?= $(GSP_FIRMWARE)
+endif
 BMB_RUN ?=
 BMB_MEDIA := build/bmb-media-$(BMB_FW)
 
@@ -371,8 +380,14 @@ build/bmb-fw-sim-620/bmb-pins.inc: build/bmb-media-sim-620/stamp
 bmb-sim-620: build/bmb-media-sim-620/stamp build/bmb-fw-sim-620/bmb-pins.inc
 	python3 tests/bmb_sim_suite.py --fw 620 --synth --jobs $(BMB_SIM_JOBS) --only nogpu-iso nogpu-img s2 s2-96g s3 iommu-s3 s4 s6 s7 s8 s9
 
+BMB_OGKM620 ?= $(if $(filter 620,$(BMB_FW)),$(BMB_OGKM))
+BMB_OGKM570 ?= $(if $(filter 570,$(BMB_FW)),$(BMB_OGKM))
+
 bmb-blobs-test:
-	python3 tests/test_bmb_blobs.py "$(BMB_OGKM)" $(BMB_OGKM620) $(BMB_OGKM570)
+	python3 tests/test_bmb_blobs.py "$(NVIDIA)" $(if $(BMB_OGKM620),--ogkm620 "$(BMB_OGKM620)") $(if $(BMB_OGKM570),--ogkm570 "$(BMB_OGKM570)")
+
+test-bmb-audit:
+	python3 tests/test_bmb_audit_attr.py
 
 # 620 msgq v2 transport: r610_rpc.asm built with QV2=1 and stubbed queue regs.
 build/rpc620.so: tests/rpc620.asm drivers/nvidia_ga10x/r610_rpc.asm drivers/nvidia_ga10x/r610_structs.inc | build
@@ -597,7 +612,7 @@ build/bmload-m3sim/BOOTX64.EFI: $(M3B)/m3_blob.bin tests/m3_sim.inc tests/eh_sim
 M3HW_SERVER ?= 10.0.2.2:8471
 M3HW_SERVE_S ?= 1800
 M3HW_MODEL ?= $(HOME)/models/Qwen3-0.6B-Q8_0.gguf
-M3HW_BMB_ARGS = BMB_STEP=9 BMB_FW=610 BMB_TAG=$(1) \
+M3HW_BMB_ARGS = BMB_STEP=9 BMB_FW=$(BMB_FW) BMB_TAG=$(1) \
 	BMB_DEFS="-DBMB_ENGINE -DM3_SERVE_S=$(M3HW_SERVE_S) -Ibuild/bmload$(1)/"
 
 m3hw: m3blob
@@ -606,21 +621,21 @@ m3hw: m3blob
 	grep -q 'call bm_engine_end' drivers/nvidia_gb20x/bmb_rm.inc || { echo 'missing bm_engine_end call in bmb_rm.inc'; exit 1; }
 	$(MAKE) build/bmload-m3hw/manifest.inc BMLOAD_TAG=-m3hw BMLOAD_SERVER=$(M3HW_SERVER) \
 		BMLOAD_FILES=$(M3HW_MODEL)
-	rm -f build/bmb-610-s9-m3hw/BOOTX64.EFI
+	rm -f build/bmb-$(BMB_FW)-s9-m3hw/BOOTX64.EFI
 	$(MAKE) bmb $(call M3HW_BMB_ARGS,-m3hw)
-	python3 tests/bmb_audit.py 9 build/bmb-610-s9-m3hw/BOOTX64.EFI --engine build/bmload-m3hw --serve-s $(M3HW_SERVE_S)
+	python3 tests/bmb_audit.py 9 build/bmb-$(BMB_FW)-s9-m3hw/BOOTX64.EFI --fw $(BMB_FW) --engine build/bmload-m3hw --serve-s $(M3HW_SERVE_S)
 	@if [ -n "$(IPXE_EFI)" ]; then \
-	  mmd -i build/bmb-610-s9-m3hw/optical/esp.img ::/EFI/NET && \
-	  mcopy -i build/bmb-610-s9-m3hw/optical/esp.img $(IPXE_EFI) ::/EFI/NET/IPXE.EFI && \
-	  rm -f build/bmb-610-s9-m3hw/bmb.iso build/bmb-610-s9-m3hw/bmb.img && \
+	  mmd -i build/bmb-$(BMB_FW)-s9-m3hw/optical/esp.img ::/EFI/NET && \
+	  mcopy -i build/bmb-$(BMB_FW)-s9-m3hw/optical/esp.img $(IPXE_EFI) ::/EFI/NET/IPXE.EFI && \
+	  rm -f build/bmb-$(BMB_FW)-s9-m3hw/bmb.iso build/bmb-$(BMB_FW)-s9-m3hw/bmb.img && \
 	  $(MAKE) bmb $(call M3HW_BMB_ARGS,-m3hw); \
 	fi
-	$(M3_SHA256) build/bmb-610-s9-m3hw/BOOTX64.EFI build/bmb-610-s9-m3hw/bmb.iso $(IPXE_EFI)
+	$(M3_SHA256) build/bmb-$(BMB_FW)-s9-m3hw/BOOTX64.EFI build/bmb-$(BMB_FW)-s9-m3hw/bmb.iso $(IPXE_EFI)
 
 # Audit the hardware EFI with a synthetic dense GGUF (no firmware media).
 M3HW_AUDIT_TAG := -m3hw-audit
 M3HW_AUDIT_LOAD := build/bmload$(M3HW_AUDIT_TAG)
-M3HW_AUDIT_EFI := build/bmb-610-s9$(M3HW_AUDIT_TAG)/BOOTX64.EFI
+M3HW_AUDIT_EFI := build/bmb-$(BMB_FW)-s9$(M3HW_AUDIT_TAG)/BOOTX64.EFI
 M3HW_AUDIT_MODEL := $(M3HW_AUDIT_LOAD)/tiny.gguf
 
 $(M3HW_AUDIT_MODEL): tests/test_bmload.py
@@ -636,7 +651,7 @@ m3hw-audit: m3blob
 		BMLOAD_FILES=$(M3HW_AUDIT_MODEL)
 	rm -f $(M3HW_AUDIT_EFI)
 	$(MAKE) $(M3HW_AUDIT_EFI) $(call M3HW_BMB_ARGS,$(M3HW_AUDIT_TAG))
-	python3 tests/bmb_audit.py 9 $(M3HW_AUDIT_EFI) --engine $(M3HW_AUDIT_LOAD) --serve-s $(M3HW_SERVE_S)
+	python3 tests/bmb_audit.py 9 $(M3HW_AUDIT_EFI) --fw $(BMB_FW) --engine $(M3HW_AUDIT_LOAD) --serve-s $(M3HW_SERVE_S)
 
 # M5 engine blob (m5/): unmodified qwen35-moe engine (SASS_SM120) with our
 # VRAM-resident SM120 device layer (m5/m5_device.asm) + Blackwell QMD v5 PDL.
@@ -716,29 +731,29 @@ build/bmload-m5sim/BOOTX64.EFI: $(M5B)/m5_blob.bin tests/m3_sim.inc tests/eh_sim
 M5HW_SERVER ?= $(M3HW_SERVER)
 M5HW_SERVE_S ?= $(M3HW_SERVE_S)
 M5HW_MODEL ?= $(HOME)/models/Qwen3.5-35B-A3B-Q4_K_M.gguf
-M5HW_BMB_ARGS = BMB_STEP=9 BMB_FW=610 BMB_TAG=$(1) BMB_DEFS="-DBMB_ENGINE -DBM_M5 -DM3_SERVE_S=$(M5HW_SERVE_S) -Ibuild/bmload$(1)/"
+M5HW_BMB_ARGS = BMB_STEP=9 BMB_FW=$(BMB_FW) BMB_TAG=$(1) BMB_DEFS="-DBMB_ENGINE -DBM_M5 -DM3_SERVE_S=$(M5HW_SERVE_S) -Ibuild/bmload$(1)/"
 m5hw: m5blob
 	grep -q bm_engine_fetch drivers/nvidia_gb20x/bmb.asm || { echo 'missing bm_engine_fetch hook'; exit 1; }
 	grep -q 'call bm_engine_run' drivers/nvidia_gb20x/bmb_rm.inc || { echo 'missing bm_engine_run call in bmb_rm.inc'; exit 1; }
 	grep -q 'call bm_engine_end' drivers/nvidia_gb20x/bmb_rm.inc || { echo 'missing bm_engine_end call in bmb_rm.inc'; exit 1; }
 	$(MAKE) -B build/bmload-m5hw/manifest.inc BMLOAD_TAG=-m5hw BMLOAD_SERVER=$(M5HW_SERVER) \
 		BMLOAD_FILES=$(M5HW_MODEL)
-	rm -f build/bmb-610-s9-m5hw/BOOTX64.EFI
+	rm -f build/bmb-$(BMB_FW)-s9-m5hw/BOOTX64.EFI
 	$(MAKE) bmb $(call M5HW_BMB_ARGS,-m5hw)
-	python3 tests/bmb_audit.py 9 build/bmb-610-s9-m5hw/BOOTX64.EFI --engine build/bmload-m5hw --serve-s $(M5HW_SERVE_S) \
+	python3 tests/bmb_audit.py 9 build/bmb-$(BMB_FW)-s9-m5hw/BOOTX64.EFI --fw $(BMB_FW) --engine build/bmload-m5hw --serve-s $(M5HW_SERVE_S) \
 		--blob $(M5B)/m5_blob.bin $(M5B)/m5_blob.elf bm_qwen35_entry
 	@if [ -n "$(IPXE_EFI)" ]; then \
-	  mmd -i build/bmb-610-s9-m5hw/optical/esp.img ::/EFI/NET && \
-	  mcopy -i build/bmb-610-s9-m5hw/optical/esp.img $(IPXE_EFI) ::/EFI/NET/IPXE.EFI && \
-	  rm -f build/bmb-610-s9-m5hw/bmb.iso build/bmb-610-s9-m5hw/bmb.img && \
+	  mmd -i build/bmb-$(BMB_FW)-s9-m5hw/optical/esp.img ::/EFI/NET && \
+	  mcopy -i build/bmb-$(BMB_FW)-s9-m5hw/optical/esp.img $(IPXE_EFI) ::/EFI/NET/IPXE.EFI && \
+	  rm -f build/bmb-$(BMB_FW)-s9-m5hw/bmb.iso build/bmb-$(BMB_FW)-s9-m5hw/bmb.img && \
 	  $(MAKE) bmb $(call M5HW_BMB_ARGS,-m5hw); \
 	fi
-	$(M3_SHA256) build/bmb-610-s9-m5hw/BOOTX64.EFI build/bmb-610-s9-m5hw/bmb.iso $(IPXE_EFI)
+	$(M3_SHA256) build/bmb-$(BMB_FW)-s9-m5hw/BOOTX64.EFI build/bmb-$(BMB_FW)-s9-m5hw/bmb.iso $(IPXE_EFI)
 
 # Audit the M5 hardware EFI and qwen35-moe blob with a synthetic 2-layer GGUF (no firmware media).
 M5HW_AUDIT_TAG := -m5hw-audit
 M5HW_AUDIT_LOAD := build/bmload$(M5HW_AUDIT_TAG)
-M5HW_AUDIT_EFI := build/bmb-610-s9$(M5HW_AUDIT_TAG)/BOOTX64.EFI
+M5HW_AUDIT_EFI := build/bmb-$(BMB_FW)-s9$(M5HW_AUDIT_TAG)/BOOTX64.EFI
 m5hw-audit: m5blob $(M5SIM_SYNTH)
 	grep -q bm_engine_fetch drivers/nvidia_gb20x/bmb.asm || { echo 'missing bm_engine_fetch hook'; exit 1; }
 	grep -q 'call bm_engine_run' drivers/nvidia_gb20x/bmb_rm.inc || { echo 'missing bm_engine_run call in bmb_rm.inc'; exit 1; }
@@ -747,5 +762,5 @@ m5hw-audit: m5blob $(M5SIM_SYNTH)
 		BMLOAD_FILES=$(M5SIM_SYNTH)
 	rm -f $(M5HW_AUDIT_EFI)
 	$(MAKE) $(M5HW_AUDIT_EFI) $(call M5HW_BMB_ARGS,$(M5HW_AUDIT_TAG))
-	python3 tests/bmb_audit.py 9 $(M5HW_AUDIT_EFI) --engine $(M5HW_AUDIT_LOAD) --serve-s $(M5HW_SERVE_S) \
+	python3 tests/bmb_audit.py 9 $(M5HW_AUDIT_EFI) --fw $(BMB_FW) --engine $(M5HW_AUDIT_LOAD) --serve-s $(M5HW_SERVE_S) \
 		--blob $(M5B)/m5_blob.bin $(M5B)/m5_blob.elf bm_qwen35_entry
