@@ -512,8 +512,9 @@ if fw == "620":
     B10_OK_620 = ["B10 unload", "MAILBOX0 80000000 suspended", "RISC-V CPUCTL 00000010 halted",
                   "B10 ok: GSP_SUSPEND sent, GSP suspended, RISC-V halted.", "B11 post-unload reads"]
     extra["s2-96g"] = (["gspFwHeap 0B900000"], [])
-    extra["s2"] = (["D12 UCODES pages 00205"], [])
-    extra["s6"] = (FLUSH_OK + ["B0 ok", "B6 ok", "D12 UCODES pages 00205",
+    d12_pages = "00205" if synth else "035A5"   # synthetic 513 pages + 4 radix; real 13,704 + 29
+    extra["s2"] = ([f"D12 UCODES pages {d12_pages}"], [])
+    extra["s6"] = (FLUSH_OK + ["B0 ok", "B6 ok", f"D12 UCODES pages {d12_pages}",
             "SIM: bindata radix3 maps UCODES (NVUCODES).",
             "event 101C len 00000021 result 00000000 lockdown 01",
             "event 101C len 00000021 result 00000000 lockdown 00",
