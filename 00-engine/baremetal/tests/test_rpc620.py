@@ -75,6 +75,27 @@ def wire_validate_tests():
     print("PASS 620 wire: element/RPC headers, padding, sizes up to 65480, validate rejects bad input")
 
 
+def reply_tests():
+    scratch = buf(65536)
+    for func, length, status_off in ((76, 40, 12), (103, 32, 16)):
+        n = asm("rpc_wire", scratch, inp(bytes(length)), length, func, 0x10, 0x20)
+        assert n == (length + 56 + 7) & ~7
+        struct.pack_into("<Q", scratch, 40, 0)   # rpc_result + private result
+        assert asm("rpc_reply_ok", scratch, n, 0x10, func, 0x20)
+        struct.pack_into("<Q", scratch, 40, 1)
+        assert not asm("rpc_reply_ok", scratch, n, 0x10, func, 0x20)
+        struct.pack_into("<Q", scratch, 40, 0)
+        struct.pack_into("<I", scratch, 56 + status_off, 1)
+        assert not asm("rpc_reply_ok", scratch, n, 0x10, func, 0x20)
+        struct.pack_into("<I", scratch, 56 + status_off, 0)
+        assert asm("rpc_reply_ok", scratch, n, 0x10, func, 0x20)
+        short = length - 1
+        n = asm("rpc_wire", scratch, inp(bytes(short)), short, func, 0x10, 0x20)
+        struct.pack_into("<Q", scratch, 40, 0)
+        assert not asm("rpc_reply_ok", scratch, n, 0x10, func, 0x20)
+    print("PASS 620 reply: QV2 result and inline RM status offsets")
+
+
 def queue_tests():
     cmdq, statq = buf(0x40000), buf(0x80000)
     out = buf(65536)
@@ -137,5 +158,6 @@ def queue_tests():
 
 
 wire_validate_tests()
+reply_tests()
 queue_tests()
 print("PASS 620 transport")

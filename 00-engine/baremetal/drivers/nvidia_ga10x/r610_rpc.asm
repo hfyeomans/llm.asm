@@ -877,6 +877,15 @@ api static_summary
 
 ; Validate reply identity, transport integrity and both RPC and RM status fields.
 ; Args match rpc_validate. Inline RM status applies specifically to 76 or 103.
+%if QV2
+%define RPC_REPLY_RESULT 40             ; rpc_result + rpc_result_private
+%define RPC_REPLY_LENGTH 32             ; RPC length
+%define RPC_REPLY_BODY 56               ; 24-byte element header + 32-byte RPC header
+%else
+%define RPC_REPLY_RESULT 32
+%define RPC_REPLY_LENGTH 24
+%define RPC_REPLY_BODY 48
+%endif
 api rpc_reply_ok
     push rdi
     push rcx
@@ -885,21 +894,21 @@ api rpc_reply_ok
     pop rdi
     test eax,eax
     jz .out
-    cmp qword [rdi+32],0
+    cmp qword [rdi+RPC_REPLY_RESULT],0
     jne .bad
     cmp ecx,RPC_ALLOC
     je .alloc
     cmp ecx,RPC_CONTROL
     jne .out
-    cmp dword [rdi+24],32+40
+    cmp dword [rdi+RPC_REPLY_LENGTH],32+40
     jb .bad
-    cmp dword [rdi+48+12],0
+    cmp dword [rdi+RPC_REPLY_BODY+12],0
     jne .bad
     ret
 .alloc:
-    cmp dword [rdi+24],32+32
+    cmp dword [rdi+RPC_REPLY_LENGTH],32+32
     jb .bad
-    cmp dword [rdi+48+16],0
+    cmp dword [rdi+RPC_REPLY_BODY+16],0
     jne .bad
 .out:
     ret
