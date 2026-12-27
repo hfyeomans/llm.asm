@@ -1551,7 +1551,11 @@ http_tc_settle:
     cmp byte [http_req_stream],0
     jne .chk_fit
     lea rsi,[http_gen_buf]
+%ifdef BMB_ENGINE
+    mov edx,[http_gen_tc_prefix]        ; content is the text before the tag
+%else
     mov edx,[http_gen_len]
+%endif
     call http_json_esc_len
     add rbx,rax
 .chk_fit:
@@ -3062,12 +3066,12 @@ http_log_prompt_reply:
 ; nothing changes (ordinary content).
 ; ----------------------------------------------------------------------------
 http_bmb_tool_call:
-    cmp byte [http_req_tools],0
-    je .no
     push rbx
     push r12
     push r13
     push r14
+    cmp byte [http_req_tools],0
+    je .no
     mov r12d,[http_gen_len]
     test r12d,r12d
     jz .no
@@ -3343,6 +3347,8 @@ http_handle_chat:
     mov rdi,r12
     lea rsi,[http_gen_stats]
     call [http_gen_fn]
+    test rax,rax
+    js .ns_gen_fail                     ; engine rejected the prompt (e.g. context limit)
     mov rdi,rbx
     call http_stop_finish
 %ifdef BMB_ENGINE
@@ -3424,6 +3430,16 @@ http_handle_chat:
 .fin_infer:
     mov byte [net_in_infer],0
     jmp .done
+.ns_gen_fail:
+    ; The engine returned an error before generating (e.g. the prompt exceeds
+    ; the model context window): send an error, not an empty completion.
+    mov rdi,rbx
+    lea rsi,[k_http_400]
+    lea rdx,[k_ct_json]
+    lea rcx,[k_err_ctx]
+    mov r8d,K_ERR_CTX_LEN
+    call http_send_simple
+    jmp .fin_infer
 ; rax = the callback for this reply; with "stop" sequences the filter goes in front
 .use_cb:
     mov dword [http_stop_hold_len],0

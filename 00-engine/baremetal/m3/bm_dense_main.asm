@@ -30,7 +30,10 @@ default rel
 %include "m3_env.inc"
 
 %define SELFTEST_N 32
-%define HTTP_PROMPT_CAP 16384
+; HTTP_MSG_TEXT_CAP (16384) bounds all message text in http_msg_text_buf;
+; ChatML adds up to 33 B per message (64 messages max) plus the 41 B
+; assistant prefix, so 20480 holds any accepted conversation.
+%define HTTP_PROMPT_CAP 20480
 %define HTTP_DEFAULT_TOKENS 512
 
 ; net/http_openai.inc request / stats layouts
@@ -342,11 +345,27 @@ is_eos:
     or eax,1                            ; ZF clear
     ret
 
-; ---------------------------------------------------------------------------
-; bm_dense_generate(rdi = request, rsi = stats): net/http_openai.inc's
-; bm_http_generate. One stateless turn: the last user message through the
-; chat template (no think), greedy from KV position 0, each token's bytes
-; streamed through the request callback.
+; scan_nul(rsi = bytes, rcx = length) -> eax = 1 when a NUL byte is present.
+; gg_encode_prompt measures the prompt with str_len, so an embedded NUL would
+; silently drop the rest of the conversation. Preserves rsi and rcx.
+scan_nul:
+    mov rdx,rsi
+    mov rax,rcx
+.lp:
+    test rax,rax
+    jz .no
+    cmp byte [rdx],0
+    je .yes
+    inc rdx
+    dec rax
+    jmp .lp
+.no:
+    xor eax,eax
+    ret
+.yes:
+    mov eax,1
+    ret
+
 ; append_cstr(rsi = NUL-terminated string, rdi = cursor, r10 = end) -> rdi
 append_cstr:
 .lp:
@@ -378,6 +397,13 @@ append_mem:
 .out:
     ret
 
+; ---------------------------------------------------------------------------
+; bm_dense_generate(rdi = request, rsi = stats): net/http_openai.inc's
+; bm_http_generate. One stateless turn: the message list through the chat
+; template (no think), greedy from KV position 0, each token's bytes streamed
+; through the request callback. rax = 0, or -1 when the prompt cannot be
+; encoded (too long for the context, or a message contains a NUL byte).
+; ---------------------------------------------------------------------------
 bm_dense_generate:
     enter_blob
     mov r12,rdi                         ; request
@@ -417,6 +443,9 @@ bm_dense_generate:
     call append_cstr
     mov rsi,[r8+8]
     mov rcx,[r8+16]
+    call scan_nul
+    test eax,eax
+    jnz .gen_fail
     call append_mem
     lea rsi,[rel k_im_end_nl]
     call append_cstr
@@ -438,7 +467,7 @@ bm_dense_generate:
     mov r9d,1
     call gg_encode_prompt
     test rax,rax
-    jle blob_out
+    jle .gen_fail
     jmp .enc_ok
 .legacy_prompt:
     ; last user message -> http_prompt (NUL-terminated)
@@ -462,8 +491,11 @@ bm_dense_generate:
     jbe .fits
     mov edx,HTTP_PROMPT_CAP - 1
 .fits:
-    lea rdi,[rel http_prompt]
     mov rcx,rdx
+    call scan_nul
+    test eax,eax
+    jnz .gen_fail
+    lea rdi,[rel http_prompt]
     rep movsb
     mov byte [rdi],0
     lea rbx,[rel g_ctx]
@@ -475,7 +507,7 @@ bm_dense_generate:
     mov r9d,1
     call gg_encode_prompt
     test rax,rax
-    jle blob_out
+    jle .gen_fail
 .enc_ok:
     mov [r14+HSTAT_PROMPT_TOKS],rax
     mov r13,rax                         ; position
@@ -547,6 +579,9 @@ bm_dense_generate:
     mov [r14+HSTAT_TPS10],rax
 .done:
     xor eax,eax
+    jmp blob_out
+.gen_fail:
+    mov rax,-1
     jmp blob_out
 
 ; ---------------------------------------------------------------------------
