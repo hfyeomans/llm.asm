@@ -502,7 +502,7 @@ PROBE8_KEY = ["PROBE image: no console output from the B8 PROBE line to the cold
               "  120 unload reply result nonzero    140 no unload reply in 10 s",
               "  160 other failure after INIT_DONE  180 M1 failed, unload ok",
               "  200-340 watchdog: CPU stuck in the exit screen (outcome + 160)",
-              "  240 watchdog: CPU stuck before B8 exit (no console, no GPU access)"]
+              "  250 watchdog: CPU stuck before B8 exit (no console, no GPU access)"]
 probe8_cases = [
     ("probe8-pass", 0, "unload ok, GSP halted, bus master off", 100,
      ["M1 PASS (RM objects, readback, free). runlist GR0 00000001 COPY0 00000002",

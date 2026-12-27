@@ -30,7 +30,7 @@ disassembles .text with two disassemblers and checks:
     start with the quiet test (S7/S8: x0 too, sending a silent X2 to x1); no
     120 s watchdog re-arm from any function that runs after the marker;
     watchdog at the marker and at the exit screen (S6 240 s and outcome +
-    100 s, S7 180 s and outcome + 160 s, S8 240 s and outcome + 160 s); S7/S8:
+    100 s, S7 180 s and outcome + 160 s, S8 250 s and outcome + 160 s); S7/S8:
     the B10 polls count turns (probe_chk, probe_tick); the code key in the
     image. Without --probe: no probe code in the image.
   - --engine (S9 + M3, bmb.asm -DBMB_ENGINE, drivers/nvidia_gb20x/gb20x_m3_bmb.inc):
@@ -595,7 +595,7 @@ if probe:
         check(not miss, f"B10 polls count turns and keep the heartbeat (b10_unload -> probe_chk, chk_* -> probe_tick) {miss}")
         check("chk_statq" not in calls_in("b10_unload"), "b10_unload polls through probe_chk only")
 
-    wd_mark, wd_hang = (240, 100) if step == 6 else (240, 160) if step >= 8 else (180, 160)
+    wd_mark, wd_hang = (240, 100) if step == 6 else (250, 160) if step >= 8 else (180, 160)
     check(f"mov edi, {wd_mark:#x}" in before_call("probe_b8_start", "probe_watchdog"),
           f"watchdog {wd_mark} s at the B8 marker")
     check(f"add edi, {wd_hang:#x}" in before_call("probe_exit", "probe_watchdog", 4),
