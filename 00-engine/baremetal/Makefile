@@ -377,8 +377,11 @@ build/bmb-fw-sim-620/bmb-pins.inc: build/bmb-media-sim-620/stamp
 bmb-sim-620: build/bmb-media-sim-620/stamp build/bmb-fw-sim-620/bmb-pins.inc
 	python3 tests/bmb_sim_suite.py --fw 620 --synth --jobs $(BMB_SIM_JOBS) --only nogpu-iso nogpu-img s2 s2-96g s3 iommu-s3 s4 s6 s7 s8 s9
 
+BMB_OGKM620 ?= $(if $(filter 620,$(BMB_FW)),$(BMB_OGKM))
+BMB_OGKM570 ?= $(if $(filter 570,$(BMB_FW)),$(BMB_OGKM))
+
 bmb-blobs-test:
-	python3 tests/test_bmb_blobs.py "$(BMB_OGKM)" $(BMB_OGKM620) $(BMB_OGKM570)
+	python3 tests/test_bmb_blobs.py "$(NVIDIA)" $(BMB_OGKM620) $(BMB_OGKM570)
 
 # 620 msgq v2 transport: r610_rpc.asm built with QV2=1 and stubbed queue regs.
 build/rpc620.so: tests/rpc620.asm drivers/nvidia_ga10x/r610_rpc.asm drivers/nvidia_ga10x/r610_structs.inc | build
