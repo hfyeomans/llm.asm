@@ -1,4 +1,7 @@
 %include "drivers/nvidia_ga10x/r610_structs.inc"
+%ifndef BMB_STEP
+%define BMB_STEP 9
+%endif
 
 ; Clear fixed destination then consume packed host inputs in field order.
 %macro clear_bytes 1
@@ -194,7 +197,43 @@ api hs_binary_event
     ret
 
 ; wire(dst[65536], body, n, function, transportSeq, rpcSeq) -> padded bytes.
+; 620: 24-byte msgq v2 element header + 32-byte RPC header, no checksum/seqNum;
+; the transport sequence is unused and rpcSeq goes in the RPC header.
 api rpc_wire
+%if QV2
+    cmp rdx,65480
+    ja .bad
+    mov r10,rdi
+    mov dword [rdi+0],MCTP_MAGIC
+    lea eax,[rdx+56]
+    mov [rdi+4],eax                 ; mctpPayloadSize = 24 + 32 + n
+    mov dword [rdi+8],MCTP_HEADER
+    mov dword [rdi+12],NVDM_HEADER
+    lea eax,[rdx+32]
+    mov [rdi+16],eax                ; nvdmPayloadSize = 32 + n
+    mov dword [rdi+20],0
+    mov dword [rdi+24],RPC_VERSION
+    mov dword [rdi+28],RPC_SIGNATURE
+    mov [rdi+32],eax                ; RPC length = 32 + n
+    mov [rdi+36],ecx                ; function
+    mov qword [rdi+40],-1           ; rpc_result, rpc_result_private
+    mov [rdi+48],r9d                ; sequence
+    mov dword [rdi+52],0            ; u (gfid)
+    add rdi,56
+    mov rcx,rdx
+    rep movsb
+    lea r11,[rdx+63]
+    and r11,-8
+    lea rcx,[r10+r11]
+    sub rcx,rdi
+    xor eax,eax
+    rep stosb
+    mov rax,r11
+    ret
+.bad:
+    xor eax,eax
+    ret
+%else
     cmp rdx,65488
     ja .bad
     mov r10,rdi
@@ -228,6 +267,7 @@ api rpc_wire
 .bad:
     xor eax,eax
     ret
+%endif
 xor_fold:
     xor eax,eax
     shr ecx,3
@@ -242,6 +282,43 @@ xor_fold:
     ret
 ; validate(dst, available, expected transport seq, function, rpc seq) -> bool.
 api rpc_validate
+%if QV2
+    cmp rsi,56
+    jb .bad
+    cmp dword [rdi+0],MCTP_MAGIC
+    jne .bad
+    cmp dword [rdi+8],MCTP_HEADER
+    jne .bad
+    cmp dword [rdi+12],NVDM_HEADER
+    jne .bad
+    mov eax,[rdi+4]                 ; mctpPayloadSize
+    sub eax,24
+    cmp eax,32
+    jb .bad
+    cmp eax,65480
+    ja .bad
+    cmp eax,[rdi+16]                ; nvdmPayloadSize == mctpPayloadSize - 24
+    jne .bad
+    cmp dword [rdi+24],RPC_VERSION
+    jne .bad
+    cmp dword [rdi+28],RPC_SIGNATURE
+    jne .bad
+    cmp [rdi+32],eax                ; RPC length == nvdmPayloadSize
+    jne .bad
+    cmp [rdi+36],ecx                ; function
+    jne .bad
+    cmp [rdi+48],r8d                ; sequence
+    jne .bad
+    add eax,63
+    and eax,-8
+    cmp rsi,rax
+    jb .bad
+    mov eax,1
+    ret
+.bad:
+    xor eax,eax
+    ret
+%else
     cmp rsi,48
     jb .bad
     cmp [rdi+R610_MCTP.seq],edx
@@ -275,8 +352,19 @@ api rpc_validate
 .bad:
     xor eax,eax
     ret
+%endif
 
 api queue_init
+%if QV2
+    clear_bytes 4096
+    mov word [rdi+0],2              ; msgq versionMajor
+    mov word [rdi+2],0              ; versionMinor
+    mov dword [rdi+4],0x40000       ; CMDQ size
+    mov dword [rdi+8],4096          ; msgSize
+    mov dword [rdi+12],63           ; msgCount
+    mov dword [rdi+16],4096         ; entryOff
+    ret
+%else
     clear_bytes 4096
     mov dword [rdi+4],0x40000
     mov dword [rdi+8],4096
@@ -285,13 +373,246 @@ api queue_init
     mov dword [rdi+24],32
     mov dword [rdi+28],4096
     ret
+%endif
+; 620 STATQ header (written by the simulated GSP; hardware GSP writes its own).
+api queue_init_stat
+%if QV2
+    clear_bytes 4096
+    mov word [rdi+0],2
+    mov word [rdi+2],0
+    mov dword [rdi+4],0x80000       ; STATQ size (512 KiB)
+    mov dword [rdi+8],4096
+    mov dword [rdi+12],127
+    mov dword [rdi+16],4096
+    ret
+%else
+    jmp queue_init
+%endif
+
+%if QV2
+; queue_hdr_valid(rdi = header, esi = expected size, edx = expected count) -> eax
+queue_hdr_valid:
+    xor eax,eax
+    cmp word [rdi+0],2
+    jne .out
+    cmp word [rdi+2],0
+    jne .out
+    cmp dword [rdi+4],esi
+    jne .out
+    cmp dword [rdi+8],4096
+    jne .out
+    cmp dword [rdi+12],edx
+    jne .out
+    cmp dword [rdi+16],4096
+    jne .out
+    mov eax,1
+.out:
+    ret
+%endif
+
 ; Producer, peer, padded wire, size. Return slots or zero if full/malformed.
 api queue_push
+%if QV2
+%if BMB_STEP >= 6
+    ; 620 CMDQ push: copy the wire into 4 KiB ring slots, advance the software
+    ; write counter and publish it in NV_PGSP_QUEUE_HEAD0 (also the doorbell).
+    push rbx
+    push rbp
+    push r12
+    push r13
+    push r14
+    push r15
+    mov r15,rdi                     ; CMDQ header
+    mov r12,rdx                     ; wire
+    mov r13,rcx                     ; wire bytes
+    cmp r13,24
+    jb .bad
+    cmp r13,65536
+    ja .bad
+    mov rdi,r15
+    mov esi,0x40000
+    mov edx,63
+    call queue_hdr_valid
+    test eax,eax
+    jz .bad
+    ; slots = ceil(bytes / 4096)
+    lea r14,[r13+4095]
+    shr r14,12                      ; r14d = slots
+    ; free = 63 - (q_tx_write - tail); tail from NV_PGSP_QUEUE_TAIL0
+    mov edi,NV_GSP_QUEUE_TAIL0
+    call gpu_rd32
+    mov ebx,[q_tx_write]
+    mov ecx,ebx
+    sub ecx,eax                     ; used (unsigned; huge on reset)
+    cmp ecx,63
+    jbe .used_ok
+    xor ecx,ecx
+.used_ok:
+    mov eax,63
+    sub eax,ecx                     ; free
+    cmp r14d,eax
+    ja .bad
+    ; copy slots starting at (q_tx_write % 63)
+    mov eax,ebx
+    xor edx,edx
+    mov ecx,63
+    div ecx
+    mov ebp,edx                     ; slot index
+    mov r11d,r14d                   ; loop count (no calls inside)
+.slot:
+    mov eax,ebp
+    shl rax,12
+    lea rdi,[r15+rax+0x1000]
+    push rdi
+    xor eax,eax
+    mov ecx,512
+    rep stosq
+    pop rdi
+    mov rcx,4096
+    cmp rcx,r13
+    cmova rcx,r13
+    mov rsi,r12
+    rep movsb
+    add r12,rcx
+    sub r13,rcx
+    inc ebp
+    cmp ebp,63
+    jb .no_wrap
+    xor ebp,ebp
+.no_wrap:
+    dec r11d
+    jnz .slot
+    mfence
+    add ebx,r14d                    ; new q_tx_write
+    mov edi,NV_GSP_QUEUE_HEAD0
+    mov esi,ebx
+    call gpu_wr32
+    test eax,eax
+    jz .bad
+    mov [q_tx_write],ebx
+    mov eax,r14d
+    jmp .out
+.bad:
+    xor eax,eax
+.out:
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbp
+    pop rbx
+    ret
+%else
+    xor eax,eax                         ; S2-S4 images carry no MMIO queue writes
+    ret
+%endif
+%else
     mov r9d,1
     jmp queue_transfer
+%endif
 ; Producer, peer, output, capacity. Returns bytes transferred or zero.
 api queue_pop
+%if QV2
+%if BMB_STEP >= 6
+    ; 620 STATQ pop: head from NV_PGSP_MSGQ_HEAD0, copy the message slots to
+    ; out, advance q_rx_read and publish it in NV_PGSP_MSGQ_TAIL0.
+    push rbx
+    push rbp
+    push r12
+    push r13
+    push r14
+    push r15
+    mov r15,rdi                     ; STATQ header
+    mov r13,rdx                     ; out
+    mov r14,rcx                     ; capacity bytes
+    mov rdi,r15
+    mov esi,0x80000
+    mov edx,127
+    call queue_hdr_valid
+    test eax,eax
+    jz .bad
+    mov edi,NV_GSP_MSGQ_HEAD0
+    call gpu_rd32
+    mov r12d,eax                    ; GSP write pointer
+    mov ebx,[q_rx_read]
+    mov ebp,r12d
+    sub ebp,ebx                     ; avail
+    cmp ebp,127
+    jbe .avail_ok
+    xor ebp,ebp
+.avail_ok:
+    test ebp,ebp
+    jz .bad
+    ; first slot = q_rx_read % 127
+    mov eax,ebx
+    xor edx,edx
+    mov ecx,127
+    div ecx
+    mov r11d,edx                    ; slot index
+    mov eax,r11d
+    shl rax,12
+    lea rsi,[r15+rax+0x1000]
+    cmp dword [rsi+0],MCTP_MAGIC
+    jne .bad
+    cmp dword [rsi+8],MCTP_HEADER
+    jne .bad
+    mov eax,[rsi+4]                 ; mctpPayloadSize
+    cmp eax,24
+    jb .bad
+    cmp eax,65536
+    ja .bad
+    lea r12d,[rax+4095]
+    shr r12d,12                     ; nElems
+    cmp r12d,ebp
+    ja .bad
+    mov eax,r14d
+    shr eax,12
+    cmp r12d,eax
+    ja .bad
+    ; copy nElems 4 KiB slots to out
+    mov r10d,r12d
+.copy:
+    mov eax,r11d
+    shl rax,12
+    lea rsi,[r15+rax+0x1000]
+    mov rdi,r13
+    mov ecx,512
+    rep movsq
+    add r13,4096
+    inc r11d
+    cmp r11d,127
+    jb .copy_next
+    xor r11d,r11d
+.copy_next:
+    dec r10d
+    jnz .copy
+    mfence
+    add ebx,r12d                    ; new q_rx_read
+    mov edi,NV_GSP_MSGQ_TAIL0
+    mov esi,ebx
+    call gpu_wr32
+    test eax,eax
+    jz .bad
+    mov [q_rx_read],ebx
+    mov eax,r12d
+    jmp .out
+.bad:
+    xor eax,eax
+.out:
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbp
+    pop rbx
+    ret
+%else
+    xor eax,eax                         ; S2-S4 images carry no MMIO queue reads
+    ret
+%endif
+%else
     xor r9d,r9d
+%endif
 queue_transfer:
     push rdi
     call queue_header_valid
@@ -450,6 +771,23 @@ api queue_header_valid
 .invalid:
     xor eax,eax
     ret
+; queue_publish: 620 B8 publishes the prebuilt CMDQ slot 0 by writing the
+; current software write pointer to NV_PGSP_QUEUE_HEAD0. eax = 1 written.
+api queue_publish
+%if QV2
+%if BMB_STEP >= 6
+    mov esi,[q_tx_write]
+    mov edi,NV_GSP_QUEUE_HEAD0
+    jmp gpu_wr32
+%else
+    xor eax,eax
+    ret
+%endif
+%else
+    mov eax,1
+    ret
+%endif
+
 ; Caller-owned stream cursor = source, remaining (u64), function, transport
 ; sequence, RPC sequence, emitted-count (u32). Emits one retryable record.
 api rpc_fragment
@@ -459,7 +797,11 @@ api rpc_fragment
     push r12
     mov rbx,rsi
     mov rsi,[rbx]
+%if QV2
+    mov r12d,65480
+%else
     mov r12d,65488
+%endif
     cmp [rbx+8],r12
     cmovb r12,[rbx+8]
     mov rdx,r12

@@ -1,6 +1,6 @@
 """Binary audit of a BM-B image (09-bmb-design 2.3), extending the BM-A nvprobe audit.
 
-usage: bmb_audit.py STEP EFI [--fw 610|570] [--probe] [--engine MANIFEST_DIR]
+usage: bmb_audit.py STEP EFI [--fw 610|620|570] [--probe] [--engine MANIFEST_DIR]
 
 Re-assembles the image with a NASM symbol map (same bytes, checked), then
 disassembles .text with two disassemblers and checks:
@@ -302,7 +302,12 @@ INV = {
         (0x8F2AC0, 0x01000000, 0), (0x8F2AC0, 0x02000000, 0), (0x8F2AC4, 0, 1), (0x8F2C00, 0, 0),
         (0x8F2C04, 0x360, 0), (0x8F2C80, 0, 0), (0x8F2C84, 0, 0)],
 }
-INV[6] = [(0x110080, 0, 0), (0x110C00, 0, 0)] + INV[4]
+if fw == "620":
+    # msgq v2: NV_PGSP_QUEUE_HEAD0 takes the software write pointer (ALLOW_ANY)
+    # and NV_PGSP_MSGQ_TAIL0 the read pointer (0 at RX link, then q_rx_read).
+    INV[6] = [(0x110080, 0, 0), (0x110C00, 0, 1), (0x110C84, 0, 1)] + INV[4]
+else:
+    INV[6] = [(0x110080, 0, 0), (0x110C00, 0, 0)] + INV[4]
 INV[7] = INV[6]
 INV[8] = INV[7]   # M1: RM objects ride the W8 doorbell, no new BAR0 write
 DOORBELL = 0xBB0090   # W12 usermode work-submit doorbell (OG610 gb100/dev_vm.h:39 + gb202/dev_vm.h:27)
@@ -317,7 +322,8 @@ check(entries == sorted(entries), "allow-list sorted by offset")
 deny = [(0x300000, 0x3FFFFF), (0x823800, 0x823FFF), (0xAD0000, 0xAD0FFF), (0x118000, 0x118FFF),
         (0x840000, 0x843FFF), (0x001400, 0x0015FF), (0x880000, 0x88FFFF)]
 ok = all(not (lo <= o <= hi) for o, _, _ in entries for lo, hi in deny)
-ok &= all(o in (0x110080, 0x110C00) for o, _, _ in entries if 0x110000 <= o <= 0x113FFF)
+gsp_wr = (0x110080, 0x110C00, 0x110C84) if fw == "620" else (0x110080, 0x110C00)
+ok &= all(o in gsp_wr for o, _, _ in entries if 0x110000 <= o <= 0x113FFF)
 ok &= all(o in (0x8F2AC0, 0x8F2AC4, 0x8F2C00, 0x8F2C04, 0x8F2C80, 0x8F2C84) for o, _, _ in entries if 0x8F0000 <= o <= 0x8F3FFF)
 check(ok, "no allow-list entry in a design 2.2 deny range")
 for o, f in FLUSH.items():
@@ -481,7 +487,9 @@ if probe:
     rearm = sorted(f for f in AFTER if f in addr and "watchdog" in calls_in(f))
     check(not rearm, f"no 120 s watchdog re-arm after the marker {rearm}")
     if step == 7:
-        polls = {"b10_unload": "probe_chk", "chk_unloaded": "probe_tick", "chk_halted": "probe_tick"}
+        polls = {"chk_unloaded": "probe_tick", "chk_halted": "probe_tick"}
+        if fw != "620":
+            polls["b10_unload"] = "probe_chk"     # 620 unload has no reply to poll
         miss = [f for f, c in polls.items() if c not in calls_in(f)]
         check(not miss, f"B10 polls count turns and keep the heartbeat (b10_unload -> probe_chk, chk_* -> probe_tick) {miss}")
         check("chk_statq" not in calls_in("b10_unload"), "b10_unload polls through probe_chk only")
@@ -637,7 +645,9 @@ if log:
         AFTER = AFTER + ["gr_regs"]
     check("probe_chk" in calls_in("b8_init_done") and "chk_statq" not in calls_in("b8_init_done"),
           "B8 polls through probe_chk (turn count, heartbeat)")
-    polls = {"b10_unload": "probe_chk", "chk_unloaded": "probe_tick", "chk_halted": "probe_tick"}
+    polls = {"chk_unloaded": "probe_tick", "chk_halted": "probe_tick"}
+    if fw != "620":
+        polls["b10_unload"] = "probe_chk"         # 620 unload has no reply to poll
     miss = [f for f, c in polls.items() if c not in calls_in(f)]
     check(not miss and "chk_statq" not in calls_in("b10_unload"), f"B10 polls count turns {miss}")
     lfuncs = sorted(k for k, v in addr.items() if (k.startswith("log_") or k.startswith("probe_")) and "." not in k

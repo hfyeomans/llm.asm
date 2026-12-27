@@ -1,6 +1,6 @@
 """QEMU proofs for BM-B without a GPU. Run from 00-engine/baremetal.
 
-usage: bmb_sim_suite.py [--fw 610] [--only NAME ...]
+usage: bmb_sim_suite.py [--fw 610|620] [--only NAME ...]
 
 Builds each case with make (test seams via BMB_DEFS, separate BMB_TAG
 directories), boots it with tests/bmb_qemu.py and checks the exit kind and
@@ -503,6 +503,90 @@ if only:
     only += [c[5] for c in probe7_cases if c[0] in only and c[5]]
 if fw == "570":
     cases = [c for c in cases if c[1] <= 4 and not c[0].startswith("fault")]
+if fw == "620":
+    # 620 msgq v2: GMCAPI GSP_INIT (NVKV) instead of the SET_SYSTEM_INFO /
+    # SET_REGISTRY prefill + INIT_DONE, and GMCAPI GSP_SUSPEND instead of the
+    # UNLOADING_GUEST_DRIVER reply. Queue pointers live in the four PGSP regs.
+    B10_OK_620 = ["B10 unload", "MAILBOX0 80000000 suspended", "RISC-V CPUCTL 00000010 halted",
+                  "B10 ok: GSP_SUSPEND sent, GSP suspended, RISC-V halted.", "B11 post-unload reads"]
+    extra["s2-96g"] = (["gspFwHeap 0B900000"], [])
+    extra["s6"] = (FLUSH_OK + ["B0 ok", "B6 ok",
+            "event 101C len 00000021 result 00000000 lockdown 01",
+            "event 101C len 00000021 result 00000000 lockdown 00",
+            "event 100C len 00000038 result 00000000 eng 00000000 size 00000010",
+            " 50 4D 55 20 69 6E 69 74 3A 20 73 69 6D 20 6F 6B  |PMU init: sim ok|",
+            "event 00010001 len 00000000 result 00000000",
+            "GSP_INIT_DONE result 00000000",
+            " HWCFG2 00000000 CPUCTL 00000080 MAILBOX0 00000000 MAILBOX1 00000000",
+            "WPR2_HI pfb 0x1FA828 00000000 hubmmu 0x88A828 0001FFE0",
+            "CMDQ wptr 00000001 GSP rptr 00000001 STATQ wptr 00000004 CPU rptr 00000004"], [])
+    log_cases[:] = [
+        ("s7", "", "unload ok, GSP halted, bus master off", 100,
+         FLUSH_OK + ["B0 ok", "B6 ok", "event 101C len 00000021 result 00000000 lockdown 01",
+                     " 50 4D 55 20 69 6E 69 74 3A 20 73 69 6D 20 6F 6B  |PMU init: sim ok|",
+                     "event 00010001 len 00000000 result 00000000",
+                     "GSP_INIT_DONE result 00000000", "B9 report",
+                     "CMDQ wptr 00000001 GSP rptr 00000001 STATQ wptr 00000004 CPU rptr 00000004"],
+         B10_OK_620 + B11_HALTED +
+         ["CMDQ wptr 00000002 GSP rptr 00000002 STATQ wptr 00000004 CPU rptr 00000004"] + B12 +
+         ["X2: GSP halted, bus master off; freeing buffers."], ["X1: unload did not complete."]),
+        ("s8", "", "unload ok, GSP halted, bus master off", 100, M1_PASS,
+         ["M1 PASS (RM objects, readback, free). runlist GR0 00000001 COPY0 00000002"] + B10_OK_620 + B12 +
+         ["X2: GSP halted, bus master off; freeing buffers."], M1_NEVER + ["M1 FAIL"]),
+        ("s9", "", "unload ok, GSP halted, bus master off", 100,
+         M1_PASS9[:-2] + M2_RM + GR_GOLD +
+         ["copy SET_OBJECT + semaphore", "launch hello kernel (QMD v05, 256 threads)",
+          "out[0] 00001000 out[255] 000012FD 256/256 ok", "copy engine out -> out2 + semaphore",
+          "M2 ok: compute and copy channels, semaphores seen, hello kernel 256/256, copy 256/256."]
+         + M2_END + ["arena freed."],
+         M2_FINAL + [gold(3), "M2 PASS (channels, semaphores, SM120 hello 256/256, copy 256/256)."] +
+         B10_OK_620 + B12 + [S9_EXIT] + X2,
+         M1_NEVER + M2_SIM_BAD + ["M2 FAIL", "M1 FAIL", "NOT physical", "golden channel shape 1",
+                                  "golden channel shape 2"]),
+    ]
+    cases = [
+        ("nogpu-iso", 2, "", "", "bmb.iso", [], "X0", "No GB202"),
+        ("nogpu-img", 2, "", "", "bmb.img", [], "X0", "No GB202"),
+        ("s2", 2, "-sim", SIM, "bmb.iso", ["--edu"], "X0", "S2 dry run done"),
+        ("s2-96g", 2, "-sim-vram96g", SIM + " -DSIM_VRAM_MIB=97887", "bmb.iso", ["--edu"], "X0", "S2 dry run done"),
+        ("s3", 3, "-sim", SIM, "bmb.iso", ["--edu"], "X0", "PCI command after restore 0003"),
+        ("s4", 4, "-sim", SIM, "bmb.iso", ["--edu"], "X1", "S4 done"),
+        ("s6", 6, "-sim", SIM, "bmb.iso", ["--edu"], "X1", "S6 done"),
+        ("iommu-s3", 3, "-sim", SIM, "bmb.iso", ["--edu", "--iommu"], "X0", "PCI command after restore 0003"),
+    ]
+    for name, defs, _, reset_s, *_ in log_cases:
+        tag = "-sim" if name in ("s7", "s8", "s9") else f"-sim-log-{name}"
+        cases.append((name, 9 if name.startswith("s9") else 8 if name.startswith("s8") else 7, tag,
+                      f"{SIM7} {defs}".strip(), "bmb.iso",
+                      ["--edu", "--leds", "--mark", LOG_MARK, "--timeout", str(reset_s + 60)], "log", ""))
+    # 620 probe cases: S6 (faults 8, 9, 16, 17) and S7 (fault 10 = no suspend).
+    # probe_check reads its expectations from probe_cases/probe7_cases, so
+    # replace the entries that differ for 620.
+    p7_pass_620 = (["MAILBOX0 80000000 suspended", "RISC-V CPUCTL 00000010 halted",
+                    "B10 ok: GSP_SUSPEND sent, GSP suspended, RISC-V halted.", "B11 post-unload reads"]
+                   + B11_HALTED + ["CMDQ wptr 00000002 GSP rptr 00000002 STATQ wptr 00000004 CPU rptr 00000004",
+                                   "PCI command after restore 0003",
+                                   "X2: GSP halted, bus master off; freeing buffers."])
+    for i, c in enumerate(probe7_cases):
+        if c[0] == "probe7-pass":
+            probe7_cases[i] = (c[0], c[1], c[2], c[3], p7_pass_620, c[5])
+    for i, c in enumerate(probe_cases):
+        if c[0] == "probe-nonzero":
+            probe_cases[i] = (c[0], c[1], c[2], c[3],
+                              [l.replace("CMDQ wptr 00000002 GSP rptr 00000002 STATQ wptr 00000005 "
+                                         "CPU rptr 00000005",
+                                         "CMDQ wptr 00000001 GSP rptr 00000001 STATQ wptr 00000005 "
+                                         "CPU rptr 00000005") for l in c[4]])
+    for name, fault, _, reset_s, *_ in probe_cases:
+        if name in ("probe-pass", "probe-nonzero", "probe-timeout", "probe-errlog",
+                    "probe-stuck-exit", "probe-stuck-b8"):
+            cases.append((name, 6, f"-sim-probe-f{fault}", f"{SIM} -DBMB_PROBE=1 -DBMB_FAULT={fault}", "bmb.iso",
+                          ["--edu", "--mark", PROBE_MARK, "--timeout", "330"], "probe", ""))
+    for name, fault, _, reset_s, *_ in probe7_cases:
+        if name in ("probe7-pass", "probe7-nonzero", "probe7-timeout", "probe7-errlog",
+                    "probe7-stuck-exit", "probe7-stuck-b8", "probe7-stuck-b10"):
+            cases.append((name, 7, f"-sim-probe-f{fault}", f"{SIM} -DBMB_PROBE=1 -DBMB_FAULT={fault}", "bmb.iso",
+                          ["--edu", "--mark", PROBE_MARK, "--timeout", str(reset_s + 60)], "probe", ""))
 
 
 def trace_line(text):
@@ -546,7 +630,9 @@ def probe_check(name, raw, qout):
     if not h or h[1] != outcome or int(h[3]) != reset_s:
         bad.append(f"exit line {h[0] if h else None!r}, want {outcome!r} at B8+{reset_s}")
     q = re.search(r"SIM: BAR0 reads and writes while silent: (\d+)\n", shown)
-    if not s7 and (not q or q[1] != "0"):
+    # 620 msgq v2 links and polls its STATQ through MMIO (QUEUE_HEAD0,
+    # MSGQ_TAIL0/HEAD0), so the S6 probe cannot be BAR0-silent.
+    if not s7 and (not q or (q[1] != "0" and fw != "620")):
         bad.append("BAR0 access while silent")
     if s7:
         mine = trace_line(shown)
@@ -555,7 +641,9 @@ def probe_check(name, raw, qout):
             tlog = Path(f"build/qemu/{fw}-{twin}.log")
             want = trace_line(re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "\n", tlog.read_bytes().decode("latin-1"))) \
                 if tlog.exists() else None
-        if mine is None or mine != want:
+        # 620 msgq v2 always touches BAR0 in B8 (queue registers), so only a
+        # probe/twin pair can be compared; a failed init has no twin.
+        if mine is None or (mine != want and not (fw == "620" and not twin)):
             bad.append(f"BAR0 from B8 {mine}, want {want} (plain twin {twin})")
         if not q or not mine or int(q[1]) != mine[0]:
             bad.append(f"BAR0 while silent {q[1] if q else None} != BAR0 from B8 {mine}")
@@ -688,9 +776,11 @@ def run_case(case):
     mk = ["make", "-s", "TARGET=nvidia-gb20x", f"BMB_FW={fw}", f"BMB_STEP={step}", f"BMB_TAG={tag}"]
     if synth:
         use_defs = (defs + " -DBMB_SIM_BLOBS").strip() if "-DBMB_SIM" in defs else defs
-        mk += [f"BMB_DEFS={use_defs}", "BMB_MEDIA=build/bmb-media-sim"]
+        sim_media = "build/bmb-media-sim" if fw == "610" else f"build/bmb-media-sim-{fw}"
+        sim_pins = "build/bmb-fw-sim" if fw == "610" else f"build/bmb-fw-sim-{fw}"
+        mk += [f"BMB_DEFS={use_defs}", f"BMB_MEDIA={sim_media}"]
         if "-DBMB_SIM" in defs:
-            mk += ["BMB_PINS_DIR=build/bmb-fw-sim"]
+            mk += [f"BMB_PINS_DIR={sim_pins}"]
     else:
         mk += [f"BMB_DEFS={defs}"]
     mk.append(target)

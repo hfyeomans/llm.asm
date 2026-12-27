@@ -45,6 +45,7 @@ def main(args):
                     "monitorDataOffset": 2560, "monitorCodeOffset": 61952}, d610
     print("610 desc", d610)
     if len(args) > 1:
+        s620 = pinned(args[1], "620")
         fmc = B.bindata(args[1], B.FMC)
         boot = B.bindata(args[1], B.BOOT)
         assert {v[1] for v in fmc.values()} | {v[1] for v in boot.values()} == {"NvU64"}
@@ -53,7 +54,8 @@ def main(args):
         raw = boot["UCODE_DESC_PROD"][0]
         d620 = desc(raw)
         assert len(raw) == 96 and d620 == dict(d610, version=7), d620
-        print("620 NvU64 arrays, sizes, pkey and desc offsets ok", d620)
+        assert s620[B.BOOT]["UCODE_DESC_PROD"][0] == raw
+        print("620 NvU64 arrays, pins, pkey and desc offsets ok", d620)
     if len(args) > 2:
         s570 = pinned(args[2], "570")
         print("570 desc", desc(s570[B.BOOT]["UCODE_DESC_PROD"][0]))

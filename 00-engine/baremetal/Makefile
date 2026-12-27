@@ -294,7 +294,7 @@ build/bmb-media-sim/stamp: tests/bmb_blobs.py
 build/bmb-fw-sim/bmb-pins.inc: build/bmb-media-sim/stamp
 	@:
 
-# BM-B M1 UEFI app, one image per step: make bmb BMB_STEP=<2|3|4|6|7|8> [BMB_FW=570].
+# BM-B M1 UEFI app, one image per step: make bmb BMB_STEP=<2|3|4|6|7|8> [BMB_FW=610|620|570].
 BMB_STEP ?= 2
 BMB_DEFS ?=
 BMB_TAG ?=
@@ -358,6 +358,18 @@ bmb-sim-m1: build/bmb-media-sim/stamp build/bmb-fw-sim/bmb-pins.inc
 # Run M2 QEMU/OVMF simulation suite (S9 channels/hello/DMA + fault/unload paths; zero proprietary blobs)
 bmb-sim-m2: build/bmb-media-sim/stamp build/bmb-fw-sim/bmb-pins.inc
 	python3 tests/bmb_sim_suite.py --fw 610 --synth --jobs $(BMB_SIM_JOBS) --only s9 s9-fault-26 s9-fault-27 s9-fault-28 s9-fault-30
+
+# 620 (Quorra 620.70.10): synthetic media/pins and the msgq v2 + GMCAPI sim suite
+build/bmb-media-sim-620/stamp: tests/bmb_blobs.py
+	rm -rf build/bmb-media-sim-620
+	python3 $< synth build/bmb-media-sim-620 build/bmb-fw-sim-620/bmb-pins.inc 620
+	touch $@
+
+build/bmb-fw-sim-620/bmb-pins.inc: build/bmb-media-sim-620/stamp
+	@:
+
+bmb-sim-620: build/bmb-media-sim-620/stamp build/bmb-fw-sim-620/bmb-pins.inc
+	python3 tests/bmb_sim_suite.py --fw 620 --synth --jobs $(BMB_SIM_JOBS) --only nogpu-iso nogpu-img s2 s2-96g s3 iommu-s3 s4 s6 s7 s8 s9
 
 bmb-blobs-test:
 	python3 tests/test_bmb_blobs.py "$(BMB_OGKM)" $(BMB_OGKM620) $(BMB_OGKM570)

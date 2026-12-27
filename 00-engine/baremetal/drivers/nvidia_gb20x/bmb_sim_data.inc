@@ -79,6 +79,7 @@ k_sim_setup: db 'SIM: edu Attributes(Disable BUS_MASTER) status ',0
 k_sim_cot: db 'SIM: FSP took a well-formed COT (217 dwords, tail 864).',10,0
 k_sim_bad_cot: db 'SIM: FSP saw a malformed COT; no reply.',10,0
 k_sim_prefill: db 'SIM: GSP read SET_SYSTEM_INFO and SET_REGISTRY from the CMDQ.',10,0
+k_sim_gmc_init: db 'SIM: GSP took GMCAPI GSP_INIT (NVKV) from the CMDQ.',10,0
 k_sim_bad_prefill: db 'SIM: CMDQ pre-fill missing or FALCON_OS nonzero; no events.',10,0
 k_sim_bad_unload: db 'SIM: no UNLOADING_GUEST_DRIVER on the CMDQ.',10,0
 k_sim_flush_ok: db 'SIM: flush page programmed HI then LO with the D11 device address before the first FSP write.',10,0
@@ -179,7 +180,11 @@ sim_static:
 ; FIFO_GET_DEVICE_INFO_TABLE from numEntries: three engines, bMore 0.
 %macro sim_di_entry 3
     dd 0,0,%1,%2                        ; engineData: [2] RM engine type, [3] runlist
+%if BMB_FW == 620
+    times 14 dd 0                       ; ENGINE_DATA_TYPES 18 (oracle 620: 108 B entry)
+%else
     times 12 dd 0
+%endif
     times 4 dd 0                        ; pbdmaIds, pbdmaFaultIds
     dd 1                                ; numPbdmas
     db %3

@@ -2,7 +2,7 @@
 
 usage: bmb_reference.py FW OGKM_TREE MEDIA_DIR TRANSCRIPT
 
-FW          610 or 570 (selects drivers/nvidia_gb20x/bmb_version.inc values)
+FW          610, 620 or 570 (selects drivers/nvidia_gb20x/bmb_version.inc values)
 OGKM_TREE   open-gpu-kernel-modules at the firmware tag (layouts and enum values
             come from it through clang, cross-targeted to x86_64 Linux)
 MEDIA_DIR   build/bmb-media-<FW>/BMB (the files the app loaded)
@@ -73,6 +73,33 @@ CONSTANTS = {  # name: C expression; the message-queue values are message_queue_
 }
 EXTRA_INC = ('#include "rmRiscvUcode.h"\n#include "gsp/gspifpub.h"\n'
              '#include "gpu/fsp/kern_fsp_cot_payload.h"\n#include "nvos.h"\n#include "nv-hypervisor.h"\n')
+FW = int(sys.argv[1]) if len(sys.argv) > 1 else 610
+if FW == 620:
+    # 620: GSP_FMC_BOOT_PARAMS 256 B with magic/size; GSP_ARGUMENTS_CACHED v2
+    # (magic/size/flags, no bDmemStack); msgq v2 header; GSP_MSG_QUEUE_ELEMENT
+    # 24-byte header; GMCAPI_HEADER for the GSP_INIT request.
+    FIELDS["GSP_FMC_BOOT_PARAMS"] = ("magic size bootGspRmParams.target bootGspRmParams.gspRmDescSize "
+                                     "bootGspRmParams.gspRmDescOffset bootGspRmParams.bIsGspRmBoot "
+                                     "bootGspRmParams.bScrubCbcSr gspRmParams.target gspRmParams.bootArgsOffset")
+    FIELDS["GSP_ARGUMENTS_CACHED"] = ("magic size flags messageQueueInitArguments.sharedMemPhysAddr "
+                                      "messageQueueInitArguments.pageTableEntryCount "
+                                      "messageQueueInitArguments.cmdQueueOffset "
+                                      "messageQueueInitArguments.statQueueOffset "
+                                      "messageQueueInitArguments.queueElementHdrSize "
+                                      "messageQueueInitArguments.queueElementSizeMin "
+                                      "messageQueueInitArguments.queueElementSizeMax "
+                                      "messageQueueInitArguments.queueHeaderAlign "
+                                      "messageQueueInitArguments.queueElementAlign "
+                                      "srInitArguments gpuInstance profilerArgs sysmemHeapArgs "
+                                      "rmStateMonitorBufferArgs bindataArgs")
+    FIELDS["msgqTxHeader"] = "versionMajor versionMinor size msgSize msgCount entryOff"
+    FIELDS["GSP_MSG_QUEUE_ELEMENT"] = ("mctpMagic mctpPayloadSize mctpHeader nvdmHeader "
+                                       "noEncryption.nvdmPayloadSize noEncryption.reserved")
+    FIELDS["GMCAPI_HEADER"] = "command size sequence request.max_response_size response.status reserved"
+    OPTIONAL.pop("GspSystemInfo", None)
+    OPTIONAL.pop("GSP_ARGUMENTS_CACHED", None)
+    EXTRA_INC += '#include "gmcapi/gmcapi_base.h"\n'
+    CONSTANTS["QUEUE_HDR"] = "__builtin_offsetof(GSP_MSG_QUEUE_ELEMENT, noEncryption.payload)"
 
 
 def compile_unit(root, labels, values, extra):
@@ -166,7 +193,8 @@ def version_table(fw):
 def gsp_fw_heap(v, vram_mib):
     gb = (vram_mib + 1023) >> 10
     per_gb = (v["GSP_FW_HEAP_PER_GB"] * gb + 0xFFFFF) & ~0xFFFFF
-    heap = v["GSP_FW_HEAP_OS"] + v["GSP_FW_HEAP_RM"] + per_gb + v["GSP_FW_HEAP_CLIENT"]
+    heap = (v["GSP_FW_HEAP_OS"] + v["GSP_FW_HEAP_RM"] + per_gb + v["GSP_FW_HEAP_CLIENT"]
+            + v.get("GSP_FW_HEAP_UCODE_RECLAIM", 0))
     return min(heap, v["GSP_FW_HEAP_MAX"])
 
 
@@ -216,7 +244,8 @@ class Builder:
 def main():
     fw, root, media, transcript = int(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3]), sys.argv[4]
     V = version_table(fw)
-    lay = oracle_layout(root, V["QUEUE_PREFILL"])
+    prefill = bool(V["QUEUE_PREFILL"]) and fw != 620
+    lay = oracle_layout(root, prefill)
     vals, regions = parse(transcript)
     text = re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]", b"\n", Path(transcript).read_bytes()).decode("latin-1").replace("\r", "")
     m = re.search(r"VRAM MiB\s+(\d+)", text)
@@ -245,23 +274,36 @@ def main():
     expect["WPRMETA"] = w.buf
 
     f = Builder(lay, "GSP_FMC_BOOT_PARAMS")
+    if fw == 620:
+        f.set("magic", 0x20434d46).set("size", lay["GSP_FMC_BOOT_PARAMS"][0])
+        f.set("bootGspRmParams.bScrubCbcSr", 1)
     f.set("bootGspRmParams.target", coherent).set("bootGspRmParams.gspRmDescSize", lay["GspFwWprMeta"][0])
     f.set("bootGspRmParams.gspRmDescOffset", D[2]).set("bootGspRmParams.bIsGspRmBoot", 1)
     f.set("gspRmParams.target", coherent).set("gspRmParams.bootArgsOffset", D[7])
     expect["FMCPARAMS"] = f.buf
 
     a = Builder(lay, "GSP_ARGUMENTS_CACHED")
+    qpages = 1 + V["QUEUE_CMD_PAGES"] + V["QUEUE_STAT_PAGES"]
+    if fw == 620:
+        a.set("magic", 0x20505347).set("size", lay["GSP_ARGUMENTS_CACHED"][0]).set("flags", 2)
     a.set("messageQueueInitArguments.sharedMemPhysAddr", D[9])
-    a.set("messageQueueInitArguments.pageTableEntryCount", 129)
+    a.set("messageQueueInitArguments.pageTableEntryCount", qpages)
     a.set("messageQueueInitArguments.cmdQueueOffset", 0x1000)
     a.set("messageQueueInitArguments.statQueueOffset", 0x41000)
-    a.set("bDmemStack", 1)
-    if a.has("messageQueueInitArguments.queueElementHdrSize") and "QUEUE_HDR" in lay:
+    if fw == 620:
         a.set("messageQueueInitArguments.queueElementHdrSize", lay["QUEUE_HDR"])
         a.set("messageQueueInitArguments.queueElementSizeMin", lay["QUEUE_MIN"])
         a.set("messageQueueInitArguments.queueElementSizeMax", lay["QUEUE_MAX"])
         a.set("messageQueueInitArguments.queueHeaderAlign", 4)
         a.set("messageQueueInitArguments.queueElementAlign", lay["QUEUE_ELEMENT_ALIGN"])
+    else:
+        a.set("bDmemStack", 1)
+        if a.has("messageQueueInitArguments.queueElementHdrSize") and "QUEUE_HDR" in lay:
+            a.set("messageQueueInitArguments.queueElementHdrSize", lay["QUEUE_HDR"])
+            a.set("messageQueueInitArguments.queueElementSizeMin", lay["QUEUE_MIN"])
+            a.set("messageQueueInitArguments.queueElementSizeMax", lay["QUEUE_MAX"])
+            a.set("messageQueueInitArguments.queueHeaderAlign", 4)
+            a.set("messageQueueInitArguments.queueElementAlign", lay["QUEUE_ELEMENT_ALIGN"])
     if a.has("rmStateMonitorBufferArgs"):
         a.set("rmStateMonitorBufferArgs", struct.pack("<QQ", D[7] + 195 * 4096, 4096))
     expect["RMARGS"] = a.buf
@@ -288,13 +330,62 @@ def main():
     expect["RADIXLAST"] = struct.pack("<Q", D[3] + 4096 * frames)
     expect["SIG"] = elf[sig_off:sig_off + 32]
     expect["QPTE"] = struct.pack("<2Q", D[9], D[9] + 4096)
-    expect["QPTELAST"] = struct.pack("<Q", D[9] + 128 * 4096)
+    expect["QPTELAST"] = struct.pack("<Q", D[9] + (qpages - 1) * 4096)
 
-    prefill = V["QUEUE_PREFILL"]
-    t = Builder(lay, "msgqTxHeader")
-    t.set("version", 0).set("size", 0x40000).set("msgSize", 4096).set("msgCount", 63)
-    t.set("writePtr", 2 if prefill else 0).set("flags", 1).set("rxHdrOff", 32).set("entryOff", 4096)
-    expect["CMDQHDR"] = bytes(t.buf) + bytes(32)
+    if fw == 620:
+        t = Builder(lay, "msgqTxHeader")
+        t.set("versionMajor", 2).set("versionMinor", 0).set("size", 0x40000).set("msgSize", 4096)
+        t.set("msgCount", 63).set("entryOff", 4096)
+        expect["CMDQHDR"] = bytes(t.buf) + bytes(32)
+        # GMCAPI GSP_INIT (NVKV system info) exactly as bmb_gmcapi.inc builds it.
+        kv = bytearray()
+
+        def imm(key, val):
+            kv.extend(struct.pack("<Q", (val & 0xffffffff) << 32 | key))
+
+        def seq64(key, val):
+            kv.extend(struct.pack("<QQ", (1 << 32) | (2 << 28) | key, val))
+
+        def arr8(key, data):
+            kv.extend(struct.pack("<Q", (len(data) << 32) | (3 << 28) | key))
+            kv.extend(data + bytes(-len(data) % 8))
+
+        imm(0x0001, vals["CFGID"]); imm(0x0002, vals["CFGSUB"]); imm(0x0003, vals["CFGCLASS"] & 0xff)
+        for key in (0x0010, 0x0011, 0x0020, 0x0030, 0x0031):
+            imm(key, 0)
+        imm(0x0040, 4); imm(0x0041, 0)
+        imm(0x0050, 0); imm(0x0051, vals["DEVCTL2"]); imm(0x0052, vals["LINKCAP"])
+        imm(0x0060, 0); imm(0x0070, 1); imm(0x0071, 0); imm(0x0078, 4096)
+        imm(0x0080, 0); imm(0x0081, 0); imm(0x0090, 0); imm(0x0091, 0)
+        imm(0x00A0, 1800000); imm(0x00A1, 4000000); imm(0x00A2, 30000000)
+        seq64(0x1000, 2); seq64(0x1001, 0); seq64(0x1002, 0); seq64(0x1003, 0)
+        seq64(0x1010, vals["BAR0"]); seq64(0x1011, vals["BAR1"])
+        seq64(0x1012, vals["BAR2"]); seq64(0x1013, 0)
+        seq64(0x1020, vals["SEG"] << 32 | vals["BUS"] << 8 | vals["DEV"])
+        seq64(0x1021, 0); seq64(0x1022, D[7] + 196 * 4096)
+        seq64(0x1030, 0); seq64(0x1031, 0); seq64(0x1032, 0x7ffffffff000)
+        seq64(0x1033, 1); seq64(0x1040, 0); seq64(0x1090, 0); seq64(0x1091, 0)
+        imm(0x1110, 3)
+        for name, val in ((b"RMSecBusResetEnable\0", 1), (b"RMForcePcieConfigSave\0", 1),
+                          (b"RMDevidCheckIgnore\0", 1)):
+            arr8(0x3070, name); imm(0x3071, val)
+        nvkv = bytes(kv)
+        e = Builder(lay, "GSP_MSG_QUEUE_ELEMENT")
+        e.set("mctpMagic", 0x4d435450).set("mctpPayloadSize", 24 + 40 + len(nvkv))
+        e.set("mctpHeader", 0xc0000001).set("nvdmHeader", 0x2610de7e)
+        e.set("noEncryption.nvdmPayloadSize", 40 + len(nvkv)).set("noEncryption.reserved", 0)
+        g = Builder(lay, "GMCAPI_HEADER")
+        g.set("command", 0x010001).set("size", len(nvkv)).set("sequence", 1)
+        g.set("request.max_response_size", 0xC000)
+        data = bytearray(bytes(e.buf[:24]) + g.buf + nvkv)   # 24-byte header, then GMCAPI
+        data += bytes(-len(data) % 8)
+        expect["CMDQ0"] = (bytes(data) + bytes(1024))[:1024]
+        expect["CMDQ1"] = bytes(256)
+    else:
+        t = Builder(lay, "msgqTxHeader")
+        t.set("version", 0).set("size", 0x40000).set("msgSize", 4096).set("msgCount", 63)
+        t.set("writePtr", 2 if prefill else 0).set("flags", 1).set("rxHdrOff", 32).set("entryOff", 4096)
+        expect["CMDQHDR"] = bytes(t.buf) + bytes(32)
 
     def wire(body, func, seq):
         e = Builder(lay, "GSP_MSG_QUEUE_ELEMENT")

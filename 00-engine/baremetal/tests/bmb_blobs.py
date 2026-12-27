@@ -11,7 +11,7 @@ under build/ only; this repository keeps sizes, hashes and this script.
       (NV_DECLARE_ALIGNED(NvU64, 8), padded to 8 bytes, true length in the
       "DATA SIZE (bytes)" header).
   bmb_blobs.py pins FW OUT.inc
-      Write the NASM pin table for firmware set FW (610 or 570).
+      Write the NASM pin table for firmware set FW (610, 620 or 570).
   bmb_blobs.py media FW OGKM_TREE GSP_ELF OUT_DIR [RUN_FILE]
       Extract, check every pin, and write OUT_DIR/BMB/*.BIN plus GSP.ELF.
       With RUN_FILE, also check the driver .run the GSP ELF came from.
@@ -40,6 +40,20 @@ PINS = {
             ("FMCPKEY.BIN", (FMC, "UCODE_PKEY"), 97, "af870e5dde972840588bfb94a87f94b19ad6659dae6e1343dd0d22f16074ba39"),
             ("RMBOOT.BIN", (BOOT, "UCODE_IMAGE_PROD"), 290816, "146a49168cae2b385d8ae7a79fd11c503004c070550dbca651967bddee0ed0c2"),
             ("RMDESC.BIN", (BOOT, "UCODE_DESC_PROD"), 92, "6f4ecedadb0a7da00feb59a6d8bff7cc428cdfe32ba9b455c067a9393f4c0c91"),
+        ],
+    },
+    # Quorra's host driver/firmware 620.70.10: linux-firmware gsp_ga10x.bin
+    # (Quorra /lib/firmware/nvidia/620.70.10) and OGKM 620.70.10 bindata.
+    "620": {
+        "run": None,
+        "files": [
+            ("GSP.ELF", "elf", 18266264, "91e1c4d2573dba9a52f78b49d4058ba2270cc36244766d3120829c62f5d8e855"),
+            ("FMC.BIN", (FMC, "UCODE_IMAGE"), 287304, "55042efa5e02ded619105c80ae8b110d54ab5c3af22702419c8b0057bc19eef6"),
+            ("FMCHASH.BIN", (FMC, "UCODE_HASH"), 48, "b280436f6d6cba67d9d995eca78294cf2be74998f3293f22e433d91be0869cea"),
+            ("FMCSIG.BIN", (FMC, "UCODE_SIG"), 96, "a153726b3865480299ad7be5e3000fc043eec9aa3d8d538ef30cf7ac285c7f39"),
+            ("FMCPKEY.BIN", (FMC, "UCODE_PKEY"), 97, "af870e5dde972840588bfb94a87f94b19ad6659dae6e1343dd0d22f16074ba39"),
+            ("RMBOOT.BIN", (BOOT, "UCODE_IMAGE_PROD"), 290816, "fc42d2683f131df161c3afb1fcf9895b9fca8661e86234f3283fdcaacea3c4c1"),
+            ("RMDESC.BIN", (BOOT, "UCODE_DESC_PROD"), 96, "cbbf2635efc3af81173d3ca848e4614d3c62a1ad9c7ea8f5d4064730601f4d79"),
         ],
     },
     # Fallback: OGKM 570.144 bindata and linux-firmware gsp-570.144.bin, unpacked
@@ -158,11 +172,12 @@ def cmd_media(fw, tree, elf, out, run=None):
 
 
 
-def build_synth_gsp_elf():
+def build_synth_gsp_elf(fw="610"):
     """Minimal valid 16 KiB ELF64 with .fwimage (8 KiB @ 0x40), .fwversion, .fwsignature_gb20x (4 KiB)."""
     buf = bytearray(16384)
     fwimage_off, fwimage_sz = 0x40, 8192
-    fwver_off, fwver = 0x2040, b"610.43.02\x00"
+    fwver_off, fwver = 0x2040, {"610": b"610.43.02\x00", "620": b"620.70.10\x00",
+                                "570": b"570.144\x00"}[fw]
     fwsig_off, fwsig_sz = 0x2080, 4096
     shstr_off = 0x3080
     shstr = b"\x00.fwimage\x00.fwversion\x00.fwsignature_gb20x\x00.shstrtab\x00"
@@ -184,12 +199,12 @@ def build_synth_gsp_elf():
     return bytes(buf)
 
 
-def cmd_synth(out_media, out_pins):
-    """Generate deterministic zero-blob synthetic 610-format firmware files + pin table for BMB_SIM CI."""
-    rmdesc = bytearray(92)
+def cmd_synth(out_media, out_pins, fw="610"):
+    """Generate deterministic zero-blob synthetic firmware files + pin table for BMB_SIM CI."""
+    rmdesc = bytearray(96 if fw == "620" else 92)
     struct.pack_into("<IIII", rmdesc, 28, 0, 0x100, 0x200, 0x400)
     blobs = [
-        ("GSP.ELF", build_synth_gsp_elf()),
+        ("GSP.ELF", build_synth_gsp_elf(fw)),
         ("FMC.BIN", bytes((i * 5 + 1) & 0xff for i in range(4096))),
         ("FMCHASH.BIN", bytes(range(48))),
         ("FMCSIG.BIN", bytes((i * 3) & 0xff for i in range(96))),
@@ -221,7 +236,7 @@ if __name__ == "__main__":
         cmd_pins(args[1], args[2])
     elif args[:1] == ["media"] and len(args) in (5, 6):
         cmd_media(*args[1:])
-    elif args[:1] == ["synth"] and len(args) == 3:
-        cmd_synth(args[1], args[2])
+    elif args[:1] == ["synth"] and len(args) in (3, 4):
+        cmd_synth(*args[1:])
     else:
         sys.exit(__doc__)

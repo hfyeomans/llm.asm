@@ -104,6 +104,12 @@ sim_rd32:
     sim_reg NV_PFSP_QUEUE_TAIL0,sim_h_qtail
     sim_reg NV_PFSP_MSGQ_HEAD0,sim_h_mhead
     sim_reg NV_PFSP_MSGQ_TAIL0,sim_h_mtail
+%if QV2
+    sim_reg NV_GSP_QUEUE_HEAD0,sim_h_ghead
+    sim_reg NV_GSP_QUEUE_TAIL0,sim_h_gtail
+    sim_reg NV_GSP_MSGQ_HEAD0,sim_h_gmhead
+    sim_reg NV_GSP_MSGQ_TAIL0,sim_h_gmtail
+%endif
     sim_reg NV_PBUS_SW_SCRATCH_FMC_ERROR,sim_h_fmcerr
     sim_reg NV_GSP_MAILBOX0,sim_h_mb0
     sim_reg NV_GSP_MAILBOX1,sim_h_mb1
@@ -257,6 +263,20 @@ sim_h_mhead:
 sim_h_mtail:
     mov eax,[sim_mtail]
     ret
+%if QV2
+sim_h_ghead:
+    mov eax,[sim_ghead]
+    ret
+sim_h_gtail:
+    mov eax,[sim_gtail]
+    ret
+sim_h_gmhead:
+    mov eax,[sim_gmhead]
+    ret
+sim_h_gmtail:
+    mov eax,[sim_gmtail]
+    ret
+%endif
 sim_h_fmcerr:
     mov eax,[sim_fmcerr]
     ret
@@ -430,6 +450,10 @@ sim_wr32:
     je .mhead
     cmp edi,NV_GSP_FALCON_OS
     je .falcon_os
+%if QV2
+    cmp edi,NV_GSP_MSGQ_TAIL0
+    je .gsp_rx_tail
+%endif
     cmp edi,NV_GSP_QUEUE_HEAD0
     je .doorbell
 %if BMB_STEP >= 9
@@ -520,6 +544,18 @@ sim_wr32:
 .bad_cot:
     say k_sim_bad_cot
     jmp .out
+%if QV2
+.gsp_rx_tail:
+    mov [sim_gmtail],esi
+    jmp .out
+.doorbell:
+    ; msgq v2: the CPU publishes its CMDQ write pointer in QUEUE_HEAD0.
+    ; The GSP consumes every new slot up to it (GMCAPI GSP_INIT / GSP_SUSPEND,
+    ; RM RPCs) and writes its STATQ messages back.
+    mov [sim_ghead],esi
+    call sim620_process
+    jmp .out
+%else
 .doorbell:
     inc dword [sim_doorbells]
     cmp dword [sim_doorbells],1
@@ -532,6 +568,7 @@ sim_wr32:
 %else
     say k_sim_db2
     call sim_gsp_unload
+%endif
 %endif
 .out:
     pop r15
@@ -697,6 +734,241 @@ sim_fill_log:
     ret
 %endif
 
+%if QV2
+; ---- 620 msgq v2 GSP model ----
+; sim620_push_stat(rcx = wire bytes at sim_wire): write ceil(bytes/4096) slots
+; into the STATQ ring (D10+0x41000, entries +0x1000) and publish the new GSP
+; write pointer in sim_gmhead (NV_PGSP_MSGQ_HEAD0).
+sim620_push_stat:
+    push rbx
+    push r12
+    push r13
+    push r14
+    mov r12,rcx
+    lea r14,[sim_wire]
+    mov eax,[sim_wire+4]                ; mctpPayloadSize
+    add eax,4095
+    shr eax,12
+    mov ebx,eax                         ; nElems
+    mov r13,[buf_host+8*D10]
+    add r13,0x41000
+.slot:
+    mov eax,[sim_gsp_stat]
+    xor edx,edx
+    mov ecx,127
+    div ecx
+    mov eax,edx
+    shl rax,12
+    lea rdi,[r13+rax+0x1000]
+    push rdi
+    xor eax,eax
+    mov ecx,512
+    rep stosq
+    pop rdi
+    mov rcx,4096
+    cmp rcx,r12
+    cmova rcx,r12
+    mov rsi,r14
+    rep movsb
+    add r14,rcx
+    sub r12,rcx
+    inc dword [sim_gsp_stat]
+    dec ebx
+    jnz .slot
+    mov eax,[sim_gsp_stat]
+    mov [sim_gmhead],eax
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+; sim620_post_init(edx = GMCAPI status): post the GMCAPI GSP_INIT response
+; (command | RESPONSE flag, size 0, echoed sequence, status).
+sim620_post_init:
+    push rbx
+    mov ebx,edx
+    lea rdi,[sim_wire]
+    xor eax,eax
+    mov ecx,64/8
+    rep stosq
+    mov dword [sim_wire+0],MCTP_MAGIC
+    mov dword [sim_wire+4],64
+    mov dword [sim_wire+8],MCTP_HEADER
+    mov dword [sim_wire+12],NVDM_HEADER_GMCAPI
+    mov dword [sim_wire+16],40
+    mov dword [sim_wire+20],0
+    mov eax,GMCAPI_CMD_GSP_INIT
+    or eax,GMCAPI_RESPONSE_FLAG
+    mov [sim_wire+24],eax
+    mov dword [sim_wire+28],0           ; response payload size
+    mov rax,[sim_gmc_seq]
+    mov [sim_wire+32],rax
+    mov [sim_wire+40],ebx
+    mov dword [sim_wire+44],0
+    mov ecx,64
+    call sim620_push_stat
+    pop rbx
+    ret
+
+; sim620_gsp_init: GSP-RM boot handshake: events then the GMCAPI GSP_INIT
+; response (0, or 0x40 for fault 17 after the init-fail state).
+sim620_gsp_init:
+    push rbx
+    mov rax,[sim_wire+32]               ; GMCAPI sequence to echo
+    mov [sim_gmc_seq],rax
+    say k_sim_gmc_init
+%if BMB_FAULT == 9
+    lea rsi,[sim_seq_body]
+    mov edx,SIM_SEQ_BYTES
+    mov ecx,EV_RUN_CPU_SEQUENCER
+    call sim_post
+    jmp .out
+%elif BMB_FAULT == 16
+    lea rsi,[sim_errlog_body]
+    mov edx,SIM_ERRLOG_BYTES
+    mov ecx,EV_OS_ERROR_LOG
+    call sim_post
+    jmp .out
+%elif BMB_FAULT == 8
+    jmp .out                            ; no events, no response: B8 times out
+%else
+    lea rsi,[sim_lock_on]
+    mov edx,1
+    mov ecx,EV_LOCKDOWN_NOTICE
+    call sim_post
+    lea rsi,[zero8]
+    mov edx,1
+    mov ecx,EV_LOCKDOWN_NOTICE
+    call sim_post
+    lea rsi,[sim_pmu_body]
+    mov edx,SIM_PMU_BYTES
+    mov ecx,EV_LIBOS_PRINT
+    call sim_post
+%if BMB_FAULT == 17
+    lea rsi,[sim_pmu_long]
+    mov edx,SIM_PMU_LONG_BYTES
+    mov ecx,EV_LIBOS_PRINT
+    call sim_post
+    call sim_init_fail
+%endif
+%if BMB_STEP >= 9
+    mov dword [sim_bar1],SIM_BAR1_VIRT
+    mov rax,0x800000000
+    mov [bar_len+8],rax
+%endif
+    mov edx,[sim_res]
+    mov dword [sim_res],0
+    call sim620_post_init
+%endif
+.out:
+    pop rbx
+    ret
+
+; sim620_suspend: GMCAPI GSP_SUSPEND (fire and forget): GSP suspends and the
+; RISC-V core halts, the same state the 610 unload reply path sets.
+sim620_suspend:
+%if BMB_FAULT == 10
+    ret                                 ; never suspends: the B10 poll fails
+%else
+    mov dword [sim_mb0],MAILBOX0_UNLOADED
+%if BMB_STEP >= 9
+    and dword [sim_bar1],~M2_BAR1_NOTPHYS
+%endif
+%if BMB_FAULT != 11
+    mov dword [sim_cpuctl],CPUCTL_HALTED
+%endif
+    ret
+%endif
+
+; sim620_process: consume CMDQ slots up to [sim_ghead] (monotonic slot count)
+; from the msgq v2 CMDQ ring at D10+0x2000 (63 slots, 4 KiB each).
+sim620_process:
+    push rbx
+    push r12
+    push r13
+    push r14
+    push r15
+    cmp byte [sim_gsp_booted],0
+    jne .loop
+    mov rdi,[buf_host+8*D10]
+    add rdi,0x41000
+    call queue_init_stat                ; GSP TX header for the STATQ
+    mov byte [sim_gsp_booted],1
+.loop:
+    mov eax,[sim_gsp_cmd]
+    cmp eax,[sim_ghead]
+    jae .out
+    mov r13,[buf_host+8*D10]
+    add r13,0x2000                      ; CMDQ entries base (slot 0)
+    mov eax,[sim_gsp_cmd]
+    xor edx,edx
+    mov ecx,63
+    div ecx
+    mov eax,edx
+    shl rax,12
+    lea rdx,[r13+rax]                   ; first slot of this message
+    cmp dword [rdx+0],MCTP_MAGIC
+    jne .bad
+    mov eax,[rdx+4]
+    add eax,4095
+    shr eax,12
+    test eax,eax
+    jz .bad
+    mov ebx,eax                         ; nElems
+    mov r12d,[sim_gsp_cmd]
+    lea r14,[sim_wire]
+    mov r15d,ebx
+.copy:
+    mov eax,r12d
+    xor edx,edx
+    mov ecx,63
+    div ecx
+    mov eax,edx
+    shl rax,12
+    lea rsi,[r13+rax]
+    mov rdi,r14
+    mov ecx,512
+    rep movsq                           ; rdi = r14 advances 4 KiB per slot
+    inc r12d
+    dec r15d
+    jnz .copy
+    add [sim_gsp_cmd],ebx
+    mov eax,[sim_gsp_cmd]
+    mov [sim_gtail],eax
+    mov eax,[sim_wire+12]
+    cmp eax,NVDM_HEADER_GMCAPI
+    je .gmc
+    cmp eax,NVDM_HEADER
+    jne .loop
+%if BMB_STEP >= 8
+    call sim_rm_rpc
+%endif
+    jmp .loop
+.gmc:
+    mov eax,[sim_wire+24]
+    cmp eax,GMCAPI_CMD_GSP_INIT
+    je .init
+    cmp eax,GMCAPI_CMD_GSP_SUSPEND
+    je .suspend
+    jmp .loop
+.init:
+    call sim620_gsp_init
+    jmp .loop
+.suspend:
+    call sim620_suspend
+    jmp .loop
+.bad:
+    say k_sim_bad_prefill
+.out:
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+%endif
+
 sim_gsp_unload:
     mov ebx,RPC_FN_UNLOADING_GUEST_DRIVER
     call sim_pop_cmd
@@ -763,6 +1035,22 @@ sim_rm_rpc:
     mov ecx,3
     call sim_rm_log                     ; three LOGRM records per RPC before step 07
 %endif
+%if QV2
+    ; 620: sim620_process already popped the message into sim_wire.
+    mov eax,[sim_wire+RX_HDR+12]
+    cmp eax,RPC_FN_UNLOADING_GUEST_DRIVER
+    jne .rm
+    say k_sim_db2
+    jmp sim_unload_reply
+.rm:
+    inc dword [sim_rm_rpcs]
+    mov ecx,[sim_wire+RX_HDR+8]
+    sub ecx,32
+    mov [sim_body_len],ecx
+    lea rsi,[sim_wire+RX_BODY]
+    lea rdi,[sim_body]
+    rep movsb
+%else
     mov rdi,[buf_host+8*D10]
     add rdi,0x1000
     lea rsi,[rdi+0x40000]
@@ -784,6 +1072,7 @@ sim_rm_rpc:
     lea rsi,[sim_wire+48]
     lea rdi,[sim_body]
     rep movsb
+%endif
     cmp eax,RPC_FN_STATIC_INFO
     je .static
     cmp eax,RPC_ALLOC
@@ -1859,8 +2148,17 @@ sim_post:
     call rpc_wire
     test rax,rax
     jz .out
-    ; rpc_result = sim_res (0 unless a fault set it), private 0, checksum again.
+    ; rpc_result = sim_res (0 unless a fault set it), private 0.
     mov ecx,[sim_res]
+%if QV2
+    mov [sim_wire+RX_HDR+16],ecx
+    mov dword [sim_wire+RX_HDR+20],0
+    mov dword [sim_res],0
+    inc dword [sim_tx_seq]
+    inc dword [sim_rpc_seq]
+    mov rcx,rax
+    call sim620_push_stat
+%else
     mov [sim_wire+16+16],ecx
     mov dword [sim_wire+16+20],0
     mov dword [sim_res],0
@@ -1879,6 +2177,7 @@ sim_post:
     lea rsi,[rdi-0x40000]
     lea rdx,[sim_wire]
     call queue_push
+%endif
 .out:
     ret
 
@@ -2040,7 +2339,7 @@ dump_all:
     mov edx,16
     call dump_bytes
     mov rsi,[buf_host+8*D10]
-    add rsi,128*8
+    add rsi,(QUEUE_PAGES-1)*8
     lea rdi,[dn_qpten]
     mov edx,8
     call dump_bytes

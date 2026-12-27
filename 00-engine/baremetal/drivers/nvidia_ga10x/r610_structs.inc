@@ -2,6 +2,20 @@
 %define R610_STRUCTS
 %define MCTP_HEADER 0xc0000001
 %define NVDM_HEADER 0x2510de7e
+%define NVDM_HEADER_GMCAPI 0x2610de7e
+%define MCTP_MAGIC 0x4d435450
+%ifndef QV2
+%define QV2 0                           ; 0: 610 msgq v1 transport; 1: 620 msgq v2
+%endif
+%ifndef RX_HDR
+%define RX_HDR 16                       ; payload offset in rx_wire (610)
+%endif
+%ifndef RX_BODY
+%define RX_BODY 48                      ; RPC body offset in rx_wire (610)
+%endif
+%ifndef RX_NVDM
+%define RX_NVDM 4                       ; nvdmHeader offset in rx_wire (610)
+%endif
 %define RPC_VERSION 0x03000000
 %define RPC_SIGNATURE 0x43505256
 %define RPC_CONTINUATION 71
@@ -15,7 +29,9 @@
 %define LIBOS_BYTES 32
 %define ARGS_BYTES 152
 %define SYSTEM_BYTES 952
+%ifndef STATIC_BYTES
 %define STATIC_BYTES 1600
+%endif
 %define CHANNEL_BYTES 376
 %define SET_PD_BYTES 48
 ; Native layout view used by transport, decoders and external NASM callers.
@@ -88,7 +104,9 @@ endstruc
 %define STATIC_CLIENT 1544
 %define STATIC_DEVICE 1548
 %define STATIC_SUBDEVICE 1552
+%ifndef STATIC_WPR_LAYOUT
 %define STATIC_WPR_LAYOUT 1576
+%endif
 %macro api 1
 %ifndef GUEST
     global %1

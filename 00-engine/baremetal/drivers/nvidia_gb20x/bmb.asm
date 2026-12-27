@@ -22,7 +22,7 @@
 ; Exits: X0 = print, return EFI_SUCCESS, no GPU state changed; X1 = hold 60 s
 ; for capture, then ResetSystem(EfiResetCold); X2 = clean return after unload.
 ;
-; Build: make bmb BMB_STEP=<2|3|4|6|7|8> [BMB_FW=610|570] (from 00-engine/baremetal).
+; Build: make bmb BMB_STEP=<2|3|4|6|7|8> [BMB_FW=610|620|570] (from 00-engine/baremetal).
 ; Test seams, never in a hardware image: BMB_SIM (simulated GB202 behind a
 ; QEMU PCI device), BMB_FAULT=<n> (sim fault injection), BMB_DUMP (hex dump of
 ; every built structure), BMB_HOLD_S (shorter holds).
@@ -199,6 +199,9 @@
 %define NV_GSP_FALCON_OS 0x110080
 %define NV_GSP_HWCFG2 0x1100f4
 %define NV_GSP_QUEUE_HEAD0 0x110c00
+%define NV_GSP_QUEUE_TAIL0 0x110c04      ; 620 msgq v2: GSP CMDQ read pointer
+%define NV_GSP_MSGQ_HEAD0 0x110c80       ; 620 msgq v2: GSP STATQ write pointer
+%define NV_GSP_MSGQ_TAIL0 0x110c84       ; 620 msgq v2: CPU STATQ read pointer
 %define NV_GSP_RISCV_CPUCTL 0x111388
 %define NV_WPR2_HI_PFB 0x1fa828
 %define NV_WPR2_HI_HUBMMU 0x88a828
@@ -1554,15 +1557,28 @@ print_structs:
     show k_wpr11,[rbx+244],8
     say k_nl
     mov rbx,[buf_host+8*D2]
+%if BMB_FW == 620
+    show k_fmc1,[rbx+64],1
+    show64 k_fmc2,[rbx+72]
+    show k_fmc3,[rbx+92],1
+    show k_fmc4,[rbx+128],1
+    show64 k_fmc5,[rbx+136]
+%else
     show k_fmc1,[rbx+8],1
     show64 k_fmc2,[rbx+16]
     show k_fmc3,[rbx+36],1
     show k_fmc4,[rbx+40],1
     show64 k_fmc5,[rbx+48]
+%endif
     say k_nl
     mov rbx,[buf_host+8*D10]
+%if BMB_FW == 620
+    show k_q1_620,[rbx+0x1000+12],2     ; msgq v2 CMDQ header: msgCount 63
+    show k_q2_620,[q_tx_write],2        ; prebuilt GSP_INIT slot to publish
+%else
     show k_q1,[rbx+0x1000+16],2
     show k_q2,[tx_seq],2
+%endif
     say k_nl
     ret
 
@@ -2011,7 +2027,16 @@ b7_doorbell:
     say k_nl
     test dword [last_rd],CPUCTL_ACTIVE
     jz .inactive
+%if BMB_FW == 620
+    ; 620 msgq v2: B7 is msgqTxCreate's TX_HEAD = 0 (queue exists, empty).
+    ; GSP-RM writes the STATQ header at its own pace; B8 links RX and then
+    ; publishes the prebuilt GSP_INIT slot.
+    mov edi,NV_GSP_QUEUE_HEAD0
+    xor esi,esi
+    call gpu_wr32
+%else
     call doorbell
+%endif
     test eax,eax
     jz .fail
     mov eax,1
@@ -2023,10 +2048,17 @@ b7_doorbell:
     xor eax,eax
     ret
 
+; 610: ring the doorbell (the GSP reads the D10 in-memory pointers).
+; 620: publish the current CMDQ write pointer in NV_PGSP_QUEUE_HEAD0; queue_push
+; already did this, so a repeated call writes the same value and is harmless.
 doorbell:
     mfence
-    mov edi,NV_GSP_QUEUE_HEAD0
+%if QV2
+    mov esi,[q_tx_write]
+%else
     xor esi,esi
+%endif
+    mov edi,NV_GSP_QUEUE_HEAD0
     jmp gpu_wr32
 
 ; B8: wait for GSP_INIT_DONE on the STATQ, at most 10 s. Logs OS_ERROR_LOG,
@@ -2044,7 +2076,13 @@ b8_init_done:
     say k_b8
 %endif
     mov byte [link_peer],1
+%if BMB_FW == 620
+    mov dword [want_event],GMCAPI_CMD_GSP_INIT
+    mov eax,[gsp_init_seq]
+    mov [want_seq],eax
+%else
     mov dword [want_event],EV_GSP_INIT_DONE
+%endif
 %ifdef BMB_QUIET
     poll_until probe_chk,10000          ; chk_statq plus the LED heartbeat
 %else
@@ -2054,11 +2092,18 @@ b8_init_done:
     jz .timeout
     cmp byte [event_bad],0
     jne .bad
-    show k_init_done,[rx_wire+16+16],8
+%if BMB_FW == 620
+    show k_init_done,[rx_gmc_status],8
+    say k_nl
+    ; GMCAPI GSP_INIT status != 0 is a failed boot: no B9, no unload, X1.
+    cmp dword [rx_gmc_status],0
+%else
+    show k_init_done,[rx_wire+RX_HDR+16],8
     say k_nl
     ; rpc_result != 0 is a failed boot (OGKM kernel_gsp.c:6288, nouveau
     ; r535 rpc.c:469-473, tinygrad ip.py:87): no B9, no unload, X1.
-    cmp dword [rx_wire+16+16],0
+    cmp dword [rx_wire+RX_HDR+16],0
+%endif
     jne .init_failed
     mov eax,1
     jmp .out
@@ -2066,7 +2111,11 @@ b8_init_done:
 %ifdef BMB_QUIET
     mov byte [probe_code],PC_NONZERO
 %endif
-    show k_e_init_fail,[rx_wire+16+16],8
+%if BMB_FW == 620
+    show k_e_init_fail,[rx_gmc_status],8
+%else
+    show k_e_init_fail,[rx_wire+RX_HDR+16],8
+%endif
     say k_nl
     mov byte [failed],1
     call init_fail_report
@@ -2090,6 +2139,47 @@ b8_init_done:
 ; wanted event or reply arrived, or a fatal event (event_bad set).
 chk_statq:
     mov byte [event_bad],0
+%if BMB_FW == 620
+    ; 620: wait for GSP's STATQ v2 header, link RX (MSGQ_TAIL0 = 0) and publish
+    ; the prebuilt GSP_INIT CMDQ slot (QUEUE_HEAD0 = q_tx_write) once.
+    cmp byte [gsp_init_sent],0
+    jne .pop
+    push rbx
+    mov rbx,[buf_host+8*D10]
+    cmp word [rbx+0x41000],2
+    jne .pre_wait
+    cmp word [rbx+0x41002],0
+    jne .pre_wait
+    cmp dword [rbx+0x41004],QUEUE_STAT_SIZE
+    jne .pre_wait
+    cmp dword [rbx+0x41008],4096
+    jne .pre_wait
+    cmp dword [rbx+0x4100c],QUEUE_STAT_COUNT
+    jne .pre_wait
+    cmp dword [rbx+0x41010],4096
+    jne .pre_wait
+    pop rbx
+    mov edi,NV_GSP_MSGQ_TAIL0
+    xor esi,esi
+    call gpu_wr32
+    test eax,eax
+    jz .pre_fatal
+    call queue_publish
+    test eax,eax
+    jz .pre_fatal
+    mov byte [gsp_init_sent],1
+    xor eax,eax
+    ret
+.pre_wait:
+    pop rbx
+    xor eax,eax
+    ret
+.pre_fatal:
+    mov byte [event_bad],1
+    mov eax,1
+    ret
+.pop:
+%endif
     mov rdi,[buf_host+8*D10]
     add rdi,0x41000                     ; producer: STATQ
     lea rsi,[rdi-0x40000]               ; peer: CMDQ holds our read pointer
@@ -2100,11 +2190,16 @@ chk_statq:
     jz .none
     shl eax,12                          ; queue_pop returns 4 KiB pages copied
     mov [last_event_len],eax
-    mov eax,[rx_wire+16+12]             ; RPC function
+%if BMB_FW == 620
+    mov eax,[rx_wire+RX_NVDM]
+    cmp eax,NVDM_HEADER_GMCAPI
+    je .gmc
+%endif
+    mov eax,[rx_wire+RX_HDR+12]         ; RPC function
     mov [last_event],eax
     show k_event,eax,4
-    show k_len,[rx_wire+16+8],8
-    show k_res,[rx_wire+16+16],8
+    show k_len,[rx_wire+RX_HDR+8],8
+    show k_res,[rx_wire+RX_HDR+16],8
     call event_detail
     mov eax,[last_event]
     cmp eax,[want_event]
@@ -2124,6 +2219,39 @@ chk_statq:
 .yes:
     mov eax,1
     ret
+%if BMB_FW == 620
+.gmc:
+    ; GMCAPI message: command @+24, size @+28, sequence u64 @+32, status @+40.
+    mov eax,[rx_wire+RX_HDR+0]
+    test eax,GMCAPI_RESPONSE_FLAG
+    jz .gmc_event
+    mov edx,eax
+    and edx,0x00ffffff
+    mov [last_event],edx
+    show k_event,edx,8
+    show k_len,[rx_wire+RX_HDR+4],8
+    show k_res,[rx_wire+RX_HDR+16],8
+    say k_nl
+    mov eax,[last_event]                ; show clobbers edx
+    cmp eax,[want_event]
+    jne .none
+    mov rcx,[rx_wire+RX_HDR+8]          ; sequence (u64)
+    mov eax,[want_seq]
+    cmp rcx,rax
+    jne .none
+    mov eax,[rx_wire+RX_HDR+16]         ; GMCAPI response status
+    mov [rx_gmc_status],eax
+    jmp .yes
+.gmc_event:
+    ; GSP -> CPU GMCAPI event (e.g. EXEC_HS_BINARY): print and continue.
+    and eax,0x00ffffff
+    mov [last_event],eax
+    show k_event,eax,8
+    show k_len,[rx_wire+RX_HDR+4],8
+    say k_nl
+    xor eax,eax
+    ret
+%endif
 
 ; event_detail: end the event line with the payload of the events that carry
 ; one (rx_wire, host memory; payload at +48, OG610 g_rpc-structures.h):
@@ -2156,46 +2284,46 @@ event_detail:
     say k_nl
     ret
 .lockdown:
-    movzx eax,byte [rx_wire+48]
+    movzx eax,byte [rx_wire+RX_BODY]
     show k_lockdown,eax,2
     say k_nl
     ret
 .print:
-    show k_eng,[rx_wire+48],8
-    show k_psize,[rx_wire+52],8
+    show k_eng,[rx_wire+RX_BODY],8
+    show k_psize,[rx_wire+RX_BODY+4],8
     say k_nl
-    mov ecx,[rx_wire+52]
+    mov ecx,[rx_wire+RX_BODY+4]
     cmp ecx,EV_PRINT_MAX
     jbe .print_len
     mov ecx,EV_PRINT_MAX
 .print_len:
-    mov eax,[rx_wire+16+8]              ; RPC length: 32 header + 8 + buffer
+    mov eax,[rx_wire+RX_HDR+8]          ; RPC length: 32 header + 8 + buffer
     sub eax,32+8
     jb .none
     cmp ecx,eax
     jbe .print_bytes
     mov ecx,eax
 .print_bytes:
-    lea rsi,[rx_wire+48+8]
+    lea rsi,[rx_wire+RX_BODY+8]
     jmp print_bytes
 .errlog:
 %if BMB_STEP >= 9
-    show k_xid,[rx_wire+48],8
-    show k_xid_prev,[rx_wire+52],8
-    show k_rl_id,[rx_wire+56],8
-    show k_chid,[rx_wire+60],8
+    show k_xid,[rx_wire+RX_BODY],8
+    show k_xid_prev,[rx_wire+RX_BODY+4],8
+    show k_rl_id,[rx_wire+RX_BODY+8],8
+    show k_chid,[rx_wire+RX_BODY+12],8
 %endif
     say k_nl
     say k_errstr
     mov ecx,EV_ERRSTR_MAX
-    mov eax,[rx_wire+16+8]              ; RPC length: 32 header + 16 + errString
+    mov eax,[rx_wire+RX_HDR+8]          ; RPC length: 32 header + 16 + errString
     sub eax,32+16
     jb .errlog_end
     cmp ecx,eax
     jbe .errlog_text
     mov ecx,eax
 .errlog_text:
-    lea rsi,[rx_wire+48+16]
+    lea rsi,[rx_wire+RX_BODY+16]
     call print_text
 .errlog_end:
     say k_nl
@@ -2203,26 +2331,26 @@ event_detail:
     ret
 %if BMB_STEP >= 9
 .rc:
-    cmp dword [rx_wire+16+8],32+48
+    cmp dword [rx_wire+RX_HDR+8],32+48
     jb .short
-    show k_eng,[rx_wire+48],8
-    show k_chid,[rx_wire+52],8
-    show k_gfid,[rx_wire+56],8
-    show k_level,[rx_wire+60],8
-    show k_xid,[rx_wire+64],8
-    show k_scope,[rx_wire+68],8
+    show k_eng,[rx_wire+RX_BODY],8
+    show k_chid,[rx_wire+RX_BODY+4],8
+    show k_gfid,[rx_wire+RX_BODY+8],8
+    show k_level,[rx_wire+RX_BODY+12],8
+    show k_xid,[rx_wire+RX_BODY+16],8
+    show k_scope,[rx_wire+RX_BODY+20],8
     say k_nl
-    show k_fault,[rx_wire+48+32],8
-    show k_under,[rx_wire+48+28],8
-    show k_ftype,[rx_wire+48+36],8
-    show k_journal,[rx_wire+48+44],8
+    show k_fault,[rx_wire+RX_BODY+32],8
+    show k_under,[rx_wire+RX_BODY+28],8
+    show k_ftype,[rx_wire+RX_BODY+36],8
+    show k_journal,[rx_wire+RX_BODY+44],8
     say k_nl
     ret
 .recovery:
-    cmp dword [rx_wire+16+8],32+5
+    cmp dword [rx_wire+RX_HDR+8],32+5
     jb .short
-    show k_rtype,[rx_wire+48],8
-    movzx eax,byte [rx_wire+52]
+    show k_rtype,[rx_wire+RX_BODY],8
+    movzx eax,byte [rx_wire+RX_BODY+4]
     show k_rvalue,eax,2
     say k_nl
     ret
@@ -2321,9 +2449,9 @@ sequencer_log:
     push r13
     push r14
     say k_seq
-    lea rbx,[rx_wire+48+40]             ; commandBuffer after the 40-byte header
-    mov r12d,[rx_wire+48]               ; bufferSizeDWord
-    cmp r12d,(65536-48-40)/4
+    lea rbx,[rx_wire+RX_BODY+40]        ; commandBuffer after the 40-byte header
+    mov r12d,[rx_wire+RX_BODY]          ; bufferSizeDWord
+    cmp r12d,(65536-RX_BODY-40)/4
     ja .refuse
     mov dword [seq_writes],0
 .op:
@@ -2817,17 +2945,36 @@ dump_logs:
     pop rbx
     ret
 
-; dump_queues: the four queue pointers in D10 (host memory). CMDQ write
-; pointer and GSP-RM's CMDQ read pointer (STATQ page RX header), STATQ write
-; pointer and the CPU's STATQ read pointer (CMDQ page RX header).
+; dump_queues: the four queue pointers. 610 reads them from D10 (host
+; memory); 620 reads the four msgq v2 registers (read-only).
 dump_queues:
     push rbx
+%if BMB_FW == 620
+    mov edi,NV_GSP_QUEUE_HEAD0
+    call gpu_rd32
+    mov ebx,eax
+    show k_q_cmdw,ebx,8
+    mov edi,NV_GSP_QUEUE_TAIL0
+    call gpu_rd32
+    mov ebx,eax
+    show k_q_gspr,ebx,8
+    mov edi,NV_GSP_MSGQ_HEAD0
+    call gpu_rd32
+    mov ebx,eax
+    show k_q_statw,ebx,8
+    mov edi,NV_GSP_MSGQ_TAIL0
+    call gpu_rd32
+    mov ebx,eax
+    show k_q_cpur,ebx,8
+    say k_nl
+%else
     mov rbx,[buf_host+8*D10]
     show k_q_cmdw,[rbx+0x1000+16],8
     show k_q_gspr,[rbx+0x41000+32],8
     show k_q_statw,[rbx+0x41000+16],8
     show k_q_cpur,[rbx+0x1000+32],8
     say k_nl
+%endif
     pop rbx
     ret
 
@@ -2860,6 +3007,12 @@ b10_unload:
     call doorbell
     test eax,eax
     jz .not_sent
+%if BMB_FW == 620
+    ; 620: GMCAPI GSP_SUSPEND is fire and forget (OGKM 620 kernel_gsp.c:6994,
+    ; gmcapi_table.h GMCAPI_FLAGS_FIRE_AND_FORGET): no reply to wait for, go
+    ; straight to the MAILBOX0 suspend and RISC-V halt polls.
+    jmp .suspend
+%else
     mov dword [want_event],RPC_FN_UNLOADING_GUEST_DRIVER
 %ifdef BMB_QUIET
     poll_until probe_chk,10000          ; chk_statq plus turn count and heartbeat
@@ -2870,17 +3023,13 @@ b10_unload:
     jz .no_reply
     cmp byte [event_bad],0
     jne .bad_event
-    show k_unload_res,[rx_wire+16+16],8
+    show k_unload_res,[rx_wire+RX_HDR+16],8
     say k_nl
-    cmp dword [rx_wire+16+16],0
+    cmp dword [rx_wire+RX_HDR+16],0
     je .suspend
 %ifdef BMB_QUIET
     mov byte [probe_code],PC_UNLOAD_NZ
 %endif
-    mov r13d,1
-    jmp .suspend
-.not_sent:
-    say k_e_unload_send
     mov r13d,1
     jmp .suspend
 .no_reply:
@@ -2889,6 +3038,11 @@ b10_unload:
 %endif
     say k_e_unload_reply
 .bad_event:
+    mov r13d,1
+    jmp .suspend
+%endif
+.not_sent:
+    say k_e_unload_send
     mov r13d,1
 .suspend:
     poll_until chk_unloaded,2000
@@ -2915,7 +3069,11 @@ b10_unload:
     call puts
     test r13d,r13d
     jnz .fail
+%if BMB_FW == 620
+    say k_b10_ok_620
+%else
     say k_b10_ok
+%endif
     mov eax,1
     jmp .out
 .fail:
@@ -3530,6 +3688,7 @@ print_flush:
 
 %include "drivers/nvidia_gb20x/bmb_gpu.inc"
 %include "drivers/nvidia_gb20x/bmb_build.inc"
+%include "drivers/nvidia_gb20x/bmb_gmcapi.inc"
 %include "drivers/nvidia_gb20x/bmb_sha256.inc"
 %if BMB_STEP >= 8
 %include "drivers/nvidia_gb20x/bmb_rm.inc"
@@ -3560,7 +3719,12 @@ align 4, db 0
 allow_list:
 %if BMB_STEP >= 6
     dd NV_GSP_FALCON_OS,0,0             ; W7 FALCON_OS = appVersion 0
+%if QV2
+    dd NV_GSP_QUEUE_HEAD0,0,ALLOW_ANY   ; W8 msgq v2 CMDQ write pointer (doorbell)
+    dd NV_GSP_MSGQ_TAIL0,0,ALLOW_ANY    ; W8 msgq v2 STATQ read pointer
+%else
     dd NV_GSP_QUEUE_HEAD0,0,0           ; W8 doorbell
+%endif
 %endif
 %if BMB_STEP >= 4
     dd NV_PFB_FBHUB0_FLUSH_LO,0,ALLOW_FLUSH_LO  ; W11 flush page LO = D11 device address 31:0
@@ -3603,7 +3767,7 @@ buf_pages_tab:
     dq (RMBOOT_BYTES+4095)/4096         ; D7 GspRmBoot
     dq D8_PAGES                         ; D8 LIBOS args + logs
     dq 1                                ; D9 RMARGS
-    dq 129                              ; D10 queues
+    dq QUEUE_PAGES                      ; D10 queues (PT + CMDQ + STATQ)
     dq 1                                ; D11 sysmem flush page
 buf_names:
     db ' FMC   ',0,' PARAMS',0,' WPRMET',0,' GSPELF',0,' RADIX3',0
@@ -3806,6 +3970,8 @@ k_fmc4: db ' rm target ',0
 k_fmc5: db ' bootargs ',0
 k_q1: db 'CMDQ write ptr ',0
 k_q2: db ' RPCs queued ',0
+k_q1_620: db 'CMDQ msgCount ',0
+k_q2_620: db ' slots to publish ',0
 k_s2_done: db 'S2 dry run done: no GPU writes, bus master untouched. Freeing buffers.',10,0
 k_b3: db 'B3 bus master on (PciIo Attributes Enable)',10,0
 k_e_bm: db 'X0: bus master did not turn on; attributes restored.',10,0
@@ -3908,6 +4074,7 @@ k_b9: db 'B9 report',10,0
 k_s6_done: db 'S6 done: GSP-RM INIT_DONE. No unload in S6.',10,0
 k_b10: db 'B10 unload',10,0
 k_b10_ok: db 'B10 ok: unload reply result 0, GSP suspended, RISC-V halted.',10,0
+k_b10_ok_620: db 'B10 ok: GSP_SUSPEND sent, GSP suspended, RISC-V halted.',10,0
 k_e_unload: db 'X1: unload did not complete.',10,0
 k_e_unload_send: db 'B10: unload RPC not sent (CMDQ full or doorbell refused).',10,0
 k_e_unload_reply: db 'B10: no unload reply in 10 s.',10,0
@@ -4013,6 +4180,12 @@ save_col: resd 1
 save_row: resd 1
 tx_seq: resd 1
 rpc_seq: resd 1
+gmc_seq: resd 1
+gsp_init_seq: resd 1
+want_seq: resd 1
+q_tx_write: resd 1
+q_rx_read: resd 1
+rx_gmc_status: resd 1
 fsp_reply: resd 5
 phase: resb 1
 led_code: resb 1
@@ -4021,6 +4194,7 @@ failed: resb 1
 bm_on: resb 1
 link_peer: resb 1
 event_bad: resb 1
+gsp_init_sent: resb 1
 fmc_error: resb 1
 x2_done: resb 1
 buf_allocated: resb 1

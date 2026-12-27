@@ -624,7 +624,7 @@ m2_ctl:
     call m_rpc
     test eax,eax
     jz .out
-    mov eax,[rx_wire+48+12]
+    mov eax,[rx_wire+RX_BODY+12]
     jmp m_status
 .out:
     ret
@@ -645,7 +645,7 @@ m2_token:
     call m2_ctl
     test eax,eax
     jz .out
-    mov edx,[rx_wire+48+M_CTL_HDR]
+    mov edx,[rx_wire+RX_BODY+M_CTL_HDR]
     test edx,M2_TOKEN_DB
     jnz .out
     mov ecx,[m_rl_gr]
@@ -665,7 +665,7 @@ m2_sizes:
     push r12
     push r13
     push r14
-    lea r12,[rx_wire+48+M_CTL_HDR]
+    lea r12,[rx_wire+RX_BODY+M_CTL_HDR]
     lea rbx,[m2_size_rows]
     mov r13d,A_CTX                              ; cursor
     xor r14d,r14d                               ; row
@@ -867,8 +867,8 @@ m2_sfb_reg:
     call m2_ctl
     test eax,eax
     jz .out
-    mov r12d,[rx_wire+48+M_CTL_HDR+8]           ; nonReplayableFaultBufferSize
-    mov ebx,[rx_wire+48+M_CTL_HDR+12]           ; its metadata size
+    mov r12d,[rx_wire+RX_BODY+M_CTL_HDR+8]           ; nonReplayableFaultBufferSize
+    mov ebx,[rx_wire+RX_BODY+M_CTL_HDR+12]           ; its metadata size
     show k_sfb_size,r12d,8
     show k_sfb_meta,ebx,8
     say k_nl
@@ -910,7 +910,7 @@ m2_sfb_reg:
     add rax,rcx
     mov [rdi+0],rax                             ; shadowFaultBufferQueuePhysAddr
     mov [rdi+8],r12d                            ; shadowFaultBufferSize
-    mov eax,[rx_wire+48+M_CTL_HDR+12]
+    mov eax,[rx_wire+RX_BODY+M_CTL_HDR+12]
     mov [rdi+12],eax                            ; shadowFaultBufferMetadataSize
     mov rax,[m2_dev]
     mov ecx,[m2_sfb_off]

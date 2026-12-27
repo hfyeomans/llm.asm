@@ -33,15 +33,21 @@
 %define M_DI_TYPE 2                     ; engine_info.h:43 ENGINE_INFO_TYPE_RM_ENGINE_TYPE
 %define M_DI_RUNLIST 3                  ; engine_info.h:85 ENGINE_INFO_TYPE_RUNLIST
 %define M_DI_MAX 32                     ; entries per call
+%if BMB_FW == 620
+%define M_DI_ENTRY 108                  ; NV2080_CTRL_FIFO_DEVICE_ENTRY bytes (oracle 620)
+%define M_DI_NAME 92                    ; engineName[16] in the entry
+%define M_DI_BYTES 3468
+%else
 %define M_DI_ENTRY 100                  ; NV2080_CTRL_FIFO_DEVICE_ENTRY bytes
 %define M_DI_NAME 84                    ; engineName[16] in the entry
+%define M_DI_BYTES 3212
+%endif
 %define M_DI_ROUNDS 8                   ; at most 256 entries
 %define M_NV0000_BYTES 120
 %define M_NV0080_BYTES 56
 %define M_VAS_BYTES 56
 %define M_NAME_BYTES 68
 %define M_ARCH_BYTES 16
-%define M_DI_BYTES 3212
 %define M_STATIC_NAME 1352              ; gpuNameString[64]
 %if BMB_STEP >= 9
 ; S9e: an internal client (RS_CLIENT_INTERNAL_HANDLE_BASE 0xC1E00000 | 4,
@@ -80,7 +86,7 @@ m1_rm:
     call m_rpc
     test eax,eax
     jz .fail
-    lea rsi,[rx_wire+48]
+    lea rsi,[rx_wire+RX_BODY]
     lea rdi,[m_static]
     mov ecx,STATIC_BYTES
     rep movsb
@@ -133,10 +139,10 @@ m1_rm:
     test eax,eax
     jz .fail
     say k_m_name
-    lea rsi,[rx_wire+48+M_CTL_HDR+4]
+    lea rsi,[rx_wire+RX_BODY+M_CTL_HDR+4]
     mov ecx,64
     call print_text
-    lea rsi,[rx_wire+48+M_CTL_HDR+4]
+    lea rsi,[rx_wire+RX_BODY+M_CTL_HDR+4]
     lea rdi,[m_static+M_STATIC_NAME]
     mov ecx,64
     repe cmpsb
@@ -145,7 +151,7 @@ m1_rm:
     lea rdi,[k_m_differs]
 .say_name:
     call puts
-    cmp byte [rx_wire+48+M_CTL_HDR+4],0
+    cmp byte [rx_wire+RX_BODY+M_CTL_HDR+4],0
     je .fail                                    ; empty name: no readback
 
     mov byte [m_step],6
@@ -155,11 +161,11 @@ m1_rm:
     call m_ctl
     test eax,eax
     jz .fail
-    show k_m_arch,[rx_wire+48+M_CTL_HDR],4
-    show k_m_impl,[rx_wire+48+M_CTL_HDR+4],2
-    show k_m_rev,[rx_wire+48+M_CTL_HDR+8],2
+    show k_m_arch,[rx_wire+RX_BODY+M_CTL_HDR],4
+    show k_m_impl,[rx_wire+RX_BODY+M_CTL_HDR+4],2
+    show k_m_rev,[rx_wire+RX_BODY+M_CTL_HDR+8],2
     say k_nl
-    cmp dword [rx_wire+48+M_CTL_HDR],M_ARCH_GB200
+    cmp dword [rx_wire+RX_BODY+M_CTL_HDR],M_ARCH_GB200
     jne .fail
 
     mov byte [m_step],7
@@ -228,7 +234,7 @@ m_free_client:
     call m_rpc
     test eax,eax
     jz .out
-    mov eax,[rx_wire+48+12]             ; NVOS00 status
+    mov eax,[rx_wire+RX_BODY+12]             ; NVOS00 status
     call m_status
     test eax,eax
     jz .out
@@ -258,10 +264,10 @@ m_device_info:
     call m_ctl
     test eax,eax
     jz .out
-    mov ebx,[rx_wire+48+M_CTL_HDR+4]    ; numEntries
+    mov ebx,[rx_wire+RX_BODY+M_CTL_HDR+4]    ; numEntries
     cmp ebx,M_DI_MAX
     ja .bad
-    lea r12,[rx_wire+48+M_CTL_HDR+12]   ; entries
+    lea r12,[rx_wire+RX_BODY+M_CTL_HDR+12]   ; entries
 .entry:
     test ebx,ebx
     jz .next
@@ -291,7 +297,7 @@ m_device_info:
     dec ebx
     jmp .entry
 .next:
-    cmp dword [rx_wire+48+M_CTL_HDR+8],0    ; bMore
+    cmp dword [rx_wire+RX_BODY+M_CTL_HDR+8],0    ; bMore
     je .done
     dec r14d
     jnz .round
@@ -380,7 +386,7 @@ m_alloc:
     call m_rpc
     test eax,eax
     jz .out
-    mov eax,[rx_wire+48+16]
+    mov eax,[rx_wire+RX_BODY+16]
     jmp m_status
 .out:
     ret
@@ -400,7 +406,7 @@ m_ctl:
     call m_rpc
     test eax,eax
     jz .out
-    mov eax,[rx_wire+48+12]
+    mov eax,[rx_wire+RX_BODY+12]
     jmp m_status
 .out:
     ret
@@ -429,7 +435,7 @@ m_rpc:
     mov r12d,edx                        ; minimum expected reply body bytes
     ; Zero rx_wire (48-byte wire+RPC header + expected body) so a short reply never sees stale bytes.
     lea rdi,[rx_wire]
-    lea ecx,[r12+48]
+    lea ecx,[r12+RX_BODY]
     cmp ecx,65536
     jbe .zlen
     mov ecx,65536
@@ -476,7 +482,7 @@ m_rpc:
 %else
     jne .bad
 %endif
-    mov eax,[rx_wire+16+16]
+    mov eax,[rx_wire+RX_HDR+16]
     test eax,eax
     jnz .rpc_err
 %if BMB_STEP >= 9
@@ -487,9 +493,9 @@ m_rpc:
     jne .len_ok
 %endif
     lea eax,[r12+32]
-    cmp dword [rx_wire+16+8],eax        ; RPC header + body length
+    cmp dword [rx_wire+RX_HDR+8],eax        ; RPC header + body length
     jb .bad
-    lea eax,[r12+48]
+    lea eax,[r12+RX_BODY]
     cmp dword [last_event_len],eax      ; actual wire bytes copied by queue_pop
     jb .bad
 .len_ok:
