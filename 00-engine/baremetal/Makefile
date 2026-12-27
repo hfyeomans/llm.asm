@@ -386,6 +386,9 @@ BMB_OGKM570 ?= $(if $(filter 570,$(BMB_FW)),$(BMB_OGKM))
 bmb-blobs-test:
 	python3 tests/test_bmb_blobs.py "$(NVIDIA)" $(if $(BMB_OGKM620),--ogkm620 "$(BMB_OGKM620)") $(if $(BMB_OGKM570),--ogkm570 "$(BMB_OGKM570)")
 
+test-bmb-audit:
+	python3 tests/test_bmb_audit_attr.py
+
 # 620 msgq v2 transport: r610_rpc.asm built with QV2=1 and stubbed queue regs.
 build/rpc620.so: tests/rpc620.asm drivers/nvidia_ga10x/r610_rpc.asm drivers/nvidia_ga10x/r610_structs.inc | build
 	nasm -Wall -Werror -w-reloc-rel-dword -I. -f elf64 $< -o build/rpc620.o

@@ -278,21 +278,45 @@ want_memw = [] if step < 4 else ["gpu_wr32"] + (["fb_page"] if step >= 9 else []
 check(sorted(f for _, f in memw) == sorted(want_memw),
       f"PciIo Mem.Write sites: {memw} (S2/S3: none; S4+: one, in gpu_wr32; S9: and one in fb_page, BAR1)")
 attr = [(f, w) for a, f, t, w in sites if t == "PciIo+120"]
-want_attr = {"bm_save": "mov esi, 0x0", "bm_enable": "mov esi, 0x2", "bm_restore": "mov esi, 0x3"}
 core_attr = [(f, w) for f, w in attr if f != "eh_pool_alloc"]
-attr_ok = all(f in want_attr and any(x.replace("xor esi, esi", "mov esi, 0x0") == want_attr[f] for x in w) for f, w in core_attr)
-core_attr_ok = Counter(f for f, _ in core_attr) == Counter(["bm_save"] + (["bm_enable", "bm_restore"] if step >= 3 else []))
 
 
 def attr_call(w):
-    """(operation, attributes) of one PciIo->Attributes call from its window."""
-    norm = ["mov esi, 0x0" if x == "xor esi, esi" else x for x in w]
-    idx = max((i for i, x in enumerate(norm) if re.fullmatch(r"mov esi, 0x[0-9a-f]+", x)), default=None)
-    if idx is None:
+    """Final (operation, attributes) reaching one PciIo->Attributes call.
+
+    Tracks esi/edx through the preceding window. An unsupported write to
+    either register (not mov immediate or xor self) returns None so the audit
+    rejects the image rather than trusting an earlier assignment.
+    """
+    regs = {"esi": None, "edx": None}
+    for ins in w:
+        m = re.match(r"([a-z0-9]+)\s+(.+)$", ins)
+        if not m:
+            continue
+        op, args = m[1], m[2]
+        dst = args.split(",", 1)[0].strip()
+        if dst not in regs:
+            continue
+        if op == "mov":
+            src = args.split(",", 1)[1].strip() if "," in args else ""
+            mm = re.fullmatch(r"0x([0-9a-f]+)", src)
+            if not mm:
+                return None
+            regs[dst] = int(mm[1], 16)
+        elif op == "xor" and args.split(",", 1)[1].strip() == dst:
+            regs[dst] = 0
+        else:
+            return None
+    if regs["esi"] is None or regs["edx"] is None:
         return None
-    vals = ["mov edx, 0x0" if x == "xor edx, edx" else x for x in norm[idx + 1:]
-            if x == "xor edx, edx" or re.fullmatch(r"mov edx, 0x[0-9a-f]+", x)]
-    return (norm[idx], vals[0] if vals else None)
+    return (f"mov esi, 0x{regs['esi']:x}", f"mov edx, 0x{regs['edx']:x}")
+
+
+want_attr = {"bm_save": ("mov esi, 0x0", "mov edx, 0x0"),
+             "bm_enable": ("mov esi, 0x2", "mov edx, 0x400"),
+             "bm_restore": ("mov esi, 0x3", "mov edx, 0x400")}
+attr_ok = all(f in want_attr and attr_call(w) == want_attr[f] for f, w in core_attr)
+core_attr_ok = Counter(f for f, _ in core_attr) == Counter(["bm_save"] + (["bm_enable", "bm_restore"] if step >= 3 else []))
 
 
 eh_attr = [(f, w) for f, w in attr if f == "eh_pool_alloc"]
