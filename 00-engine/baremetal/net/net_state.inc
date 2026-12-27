@@ -78,6 +78,8 @@ http_stop_out:      resb 256
 http_req_tools_ptr: resq 1              ; the raw "tools" array in the request body, 0 = none
 http_tc_ptr:        resq 1              ; set by the engine with finish 4: the model's call,
 http_tc_len:        resq 1              ;   {"name": ..., "arguments": {...}}
+http_gen_orig_len:  resd 1              ; full generated length before a tool-call tag trim (bmb)
+resb 4
 http_tc_args_ptr:   resq 1
 http_tc_args_len:   resq 1
 http_tc_seq:        resq 1              ; numbers the call ids

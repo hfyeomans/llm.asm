@@ -3013,7 +3013,11 @@ http_log_prompt_reply:
     call puts
 .prompt_end:
     call nl
+    mov r15d,[http_gen_orig_len]
+    test r15d,r15d
+    jnz .r_len
     mov r15d,[http_gen_len]
+.r_len:
     test r15d,r15d
     jz .done
     lea rdi,[k_lan_reply]
@@ -3032,6 +3036,106 @@ http_log_prompt_reply:
 .done:
     call nl
     pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+%endif
+
+%ifdef BMB_ENGINE
+; ----------------------------------------------------------------------------
+; http_bmb_tool_call: after non-stream generation, find the first
+; <tool_call>...</tool_call> block in http_gen_buf[0..http_gen_len). On a match
+; with non-empty trimmed JSON inside, point http_tc_ptr/http_tc_len at the JSON,
+; trim http_gen_len to the text before the tag (full length kept in
+; http_gen_orig_len for the console log) and set HSTAT_FINISH = 4. No match:
+; nothing changes (ordinary content).
+; ----------------------------------------------------------------------------
+http_bmb_tool_call:
+    push rbx
+    push r12
+    push r13
+    push r14
+    mov r12d,[http_gen_len]
+    test r12d,r12d
+    jz .no
+    lea r13,[http_gen_buf]
+    xor ebx,ebx
+.find_open:
+    lea rax,[rbx+11]
+    cmp rax,r12
+    ja .no
+    cmp byte [r13+rbx],'<'
+    jne .next_i
+    mov rax,[r13+rbx]
+    mov rcx,0x61635f6c6f6f743c        ; "<tool_ca"
+    cmp rax,rcx
+    jne .next_i
+    cmp word [r13+rbx+8],0x6c6c       ; "ll"
+    jne .next_i
+    cmp byte [r13+rbx+10],'>'
+    jne .next_i
+    lea r14,[rbx+11]                  ; inner start
+    mov rdx,r14
+.find_close:
+    lea rax,[rdx+12]
+    cmp rax,r12
+    ja .next_i
+    cmp byte [r13+rdx],'<'
+    jne .next_c
+    mov rax,[r13+rdx]
+    mov rcx,0x635f6c6f6f742f3c        ; "</tool_c"
+    cmp rax,rcx
+    jne .next_c
+    cmp dword [r13+rdx+8],0x3e6c6c61  ; "all>"
+    jne .next_c
+    jmp .found
+.next_c:
+    inc rdx
+    jmp .find_close
+.next_i:
+    inc ebx
+    jmp .find_open
+.found:
+.trim_l:
+    cmp r14,rdx
+    jae .next_i
+    movzx eax,byte [r13+r14]
+    cmp al,0x20
+    ja .trim_r
+    inc r14
+    jmp .trim_l
+.trim_r:
+    cmp rdx,r14
+    jbe .next_i
+    movzx eax,byte [r13+rdx-1]
+    cmp al,0x20
+    ja .ok
+    dec rdx
+    jmp .trim_r
+.ok:
+    lea rax,[r13+r14]
+    mov [http_tc_ptr],rax
+    mov rax,rdx
+    sub rax,r14
+    mov [http_tc_len],rax
+    mov [http_gen_orig_len],r12d
+.trim_p:
+    test ebx,ebx
+    jz .set_len
+    movzx eax,byte [r13+rbx-1]
+    cmp al,0x20
+    ja .set_len
+    dec ebx
+    jmp .trim_p
+.set_len:
+    mov [http_gen_len],ebx
+    mov qword [http_gen_stats+HSTAT_FINISH],4
+    jmp .out
+.no:
+    mov dword [http_gen_orig_len],0
+.out:
     pop r14
     pop r13
     pop r12
@@ -3090,6 +3194,7 @@ http_handle_chat:
     mov byte [net_in_infer],1
     mov dword [http_utf8_len],0
     mov dword [http_gen_len],0
+    mov dword [http_gen_orig_len],0
 
     ; Prepare http_gen_req struct
     lea r12,[http_gen_req]
@@ -3228,6 +3333,9 @@ http_handle_chat:
     mov rdi,r12
     lea rsi,[http_gen_stats]
     call [http_gen_fn]
+%ifdef BMB_ENGINE
+    call http_bmb_tool_call
+%endif
     call http_tc_settle
     mov rdi,rbx
     call http_stop_finish
