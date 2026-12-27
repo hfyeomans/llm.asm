@@ -85,7 +85,9 @@ for i, model in enumerate(a.nic or ["e1000"]):
     fwd = f",hostfwd=tcp:127.0.0.1:{a.fwd}-:8080" if a.fwd and i == 0 else ""
     net += ["-netdev", f"user,id=n{i}{fwd}",
             "-device", f"{model},netdev=n{i},mac=52:54:00:12:34:5{6 + i}" + ("" if a.rom else ",romfile=")]
-args = ["qemu-system-x86_64", "-machine", "q35,accel=tcg", "-cpu", "max", "-m", a.mem, "-smp", "1",
+machine = "q35,accel=tcg,memory-backend=ram"
+args = ["qemu-system-x86_64", "-machine", machine, "-cpu", "max", "-m", a.mem,
+        "-object", f"memory-backend-ram,id=ram,size={a.mem},reserve=off", "-smp", "1",
         "-display", "none", "-vga", "std", "-serial", "stdio", "-monitor", "none", "-no-reboot",
         *net,
         *(["-object", f"filter-dump,id=pcap0,netdev=n0,file={a.pcap}"] if a.pcap else []),

@@ -20,6 +20,24 @@
 ; Needs from the image: efi_call, boot_call, say, puts, bs, the EFI and
 ; PciIo offsets eh_sim.asm defines; data SIMGPU_DATA, bss SIMGPU_BSS.
 
+; EFI_PCI_IO_PROTOCOL attributes used by the HAL pool and this sim's SIM_HIGH
+; wrapper. Images that already define them keep their values.
+%ifndef PCI_IO_ATTRIBUTES
+%define PCI_IO_ATTRIBUTES 120
+%endif
+%ifndef ATTR_GET
+%define ATTR_GET 0
+%endif
+%ifndef ATTR_ENABLE
+%define ATTR_ENABLE 2
+%endif
+%ifndef ATTR_DISABLE
+%define ATTR_DISABLE 3
+%endif
+%ifndef ATTR_DUAL_ADDRESS_CYCLE
+%define ATTR_DUAL_ADDRESS_CYCLE 0x8000
+%endif
+
 ; bmb_m2.inc restated (the sim cannot include it); same values.
 %define A_PD4 0x0000
 %define A_PD3 0x1000

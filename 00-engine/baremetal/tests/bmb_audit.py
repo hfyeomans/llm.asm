@@ -9,7 +9,8 @@ disassembles .text with two disassemblers and checks:
   - every efi_call site, by object and slot, against the per-object allow-list
     (PciIo Mem.Write only inside gpu_wr32 and only from S4; no Pci.Write, Io.*,
     CopyMem, SetBarAttributes; Attributes only in bm_save (Get), bm_enable
-    (Enable BUS_MASTER), bm_restore (Disable BUS_MASTER); File.Open read-only; no
+    (Enable BUS_MASTER), bm_restore (Disable BUS_MASTER), and the engine HAL's
+    eh_pool_alloc (Get/Disable/Enable DUAL_ADDRESS_CYCLE); File.Open read-only; no
     ExitBootServices; RuntimeServices only ResetSystem, only from S4);
   - every gpu_wr32 call site with its offset and value against this step's
     allow-list, and the allow-list table bytes against the step inventory and
@@ -278,9 +279,35 @@ check(sorted(f for _, f in memw) == sorted(want_memw),
       f"PciIo Mem.Write sites: {memw} (S2/S3: none; S4+: one, in gpu_wr32; S9: and one in fb_page, BAR1)")
 attr = [(f, w) for a, f, t, w in sites if t == "PciIo+120"]
 want_attr = {"bm_save": "mov esi, 0x0", "bm_enable": "mov esi, 0x2", "bm_restore": "mov esi, 0x3"}
-attr_ok = all(f in want_attr and any(x.replace("xor esi, esi", "mov esi, 0x0") == want_attr[f] for x in w) for f, w in attr)
-check(attr_ok and Counter(f for f, _ in attr) == Counter(["bm_save"] + (["bm_enable", "bm_restore"] if step >= 3 else [])),
-      f"Attributes only in {sorted(Counter(f for f, _ in attr))} with Get/Enable/Disable")
+core_attr = [(f, w) for f, w in attr if f != "eh_pool_alloc"]
+attr_ok = all(f in want_attr and any(x.replace("xor esi, esi", "mov esi, 0x0") == want_attr[f] for x in w) for f, w in core_attr)
+core_attr_ok = Counter(f for f, _ in core_attr) == Counter(["bm_save"] + (["bm_enable", "bm_restore"] if step >= 3 else []))
+
+
+def attr_call(w):
+    """(operation, attributes) of one PciIo->Attributes call from its window."""
+    norm = ["mov esi, 0x0" if x == "xor esi, esi" else x for x in w]
+    idx = max((i for i, x in enumerate(norm) if re.fullmatch(r"mov esi, 0x[0-9a-f]+", x)), default=None)
+    if idx is None:
+        return None
+    vals = ["mov edx, 0x0" if x == "xor edx, edx" else x for x in norm[idx + 1:]
+            if x == "xor edx, edx" or re.fullmatch(r"mov edx, 0x[0-9a-f]+", x)]
+    return (norm[idx], vals[0] if vals else None)
+
+
+eh_attr = [(f, w) for f, w in attr if f == "eh_pool_alloc"]
+if engine:
+    # eh_pool_alloc clears DUAL_ADDRESS_CYCLE (0x8000) for the low pool retry,
+    # then restores it after Map. No other attribute may be touched.
+    want_eh = Counter([("mov esi, 0x0", "mov edx, 0x0"),
+                       ("mov esi, 0x3", "mov edx, 0x8000"),
+                       ("mov esi, 0x2", "mov edx, 0x8000")])
+    eh_attr_ok = Counter(attr_call(w) for _, w in eh_attr) == want_eh
+else:
+    eh_attr_ok = not eh_attr
+check(attr_ok and core_attr_ok and eh_attr_ok,
+      f"Attributes only in {sorted(Counter(f for f, _ in attr))} with Get/Enable/Disable"
+      + (" (eh_pool_alloc: DUAL_ADDRESS_CYCLE Get/Disable/Enable)" if engine else ""))
 bm = [w for a, f, t, w in sites if f == "bm_enable"]
 check(all(any("mov edx, 0x400" == x for x in w) for w in bm), "bm_enable enables EFI_PCI_IO_ATTRIBUTE_BUS_MASTER (0x400) only")
 bmr = [w for a, f, t, w in sites if f == "bm_restore"]
