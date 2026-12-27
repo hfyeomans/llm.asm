@@ -1198,6 +1198,28 @@ sim_rm_rpc:
 .alloc_child:
     call sim_find
     jz .bad_parent
+%if BMB_FW == 620 && BMB_STEP >= 9
+    ; 620 GSP-RM rejects an alloc whose paramsSize differs from the class
+    ; struct: NV_CHANNEL_GROUP_ALLOCATION_PARAMETERS is 32 bytes and
+    ; NV_CTXSHARE_ALLOCATION_PARAMETERS is 16 (S9 HW: class A06C with 20
+    ; bytes returned rpc_result 0x3B, NV_ERR_INVALID_PARAMETER).
+    mov eax,[sim_body+12]
+    cmp eax,M2_CL_TSG
+    je .alloc_tsg_sz
+    cmp eax,M2_CL_CTXSHARE
+    jne .alloc_sz_ok
+    cmp dword [sim_body+20],M2_CTXS_BYTES
+    je .alloc_sz_ok
+    jmp .alloc_bad_param
+.alloc_tsg_sz:
+    cmp dword [sim_body+20],M2_TSG_BYTES
+    je .alloc_sz_ok
+.alloc_bad_param:
+    mov dword [sim_res],0x3b
+    mov ecx,RPC_ALLOC
+    jmp .echo
+.alloc_sz_ok:
+%endif
 %if BMB_FAULT == 32
     cmp dword [sim_body+12],M2_CL_3D        ; S9o: the golden object
     jne .alive

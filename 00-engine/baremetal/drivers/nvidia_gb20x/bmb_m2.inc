@@ -166,6 +166,16 @@
 %define CH_RAMFC 200
 %define CH_MTHD 224
 %define CH_IFLAGS 252
+%if BMB_FW == 620
+; 620 structs grew: NV_CHANNEL_GROUP_ALLOCATION_PARAMETERS (reserved, reserved2,
+; internalFlags) and NV_CTXSHARE_ALLOCATION_PARAMETERS (reserved). The field
+; offsets used below are unchanged.
+%define M2_TSG_BYTES 32                 ; oracle 620 (610: 20)
+%define M2_CTXS_BYTES 16                ; oracle 620 (610: 12)
+%else
+%define M2_TSG_BYTES 20
+%define M2_CTXS_BYTES 12
+%endif
 %define PR_BYTES 560                    ; NV2080_CTRL_GPU_PROMOTE_CTX_PARAMS
 %define PR_ENGINE 0
 %define PR_CHCLIENT 12
@@ -471,7 +481,7 @@ m2_run:
     mov edi,M_H_DEVICE
     mov esi,M2_H_TSG
     mov edx,M2_CL_TSG
-    mov ecx,20
+    mov ecx,M2_TSG_BYTES
     call m_alloc
     test eax,eax
     jz .fail
@@ -483,7 +493,7 @@ m2_run:
     mov edi,M2_H_TSG
     mov esi,M2_H_CTXS
     mov edx,M2_CL_CTXSHARE
-    mov ecx,12
+    mov ecx,M2_CTXS_BYTES
     call m_alloc
     test eax,eax
     jz .fail
