@@ -46,6 +46,9 @@
 ;   120 s  unload reply result nonzero    140 s  no unload reply in 10 s
 ;   160 s  other failure after INIT_DONE  180 s  watchdog: stuck before exit
 ;   160 s + outcome  watchdog: CPU stuck in the exit screen (200 to 320)
+; BMB_PROBE=1 at S8: the same as S7 plus M1 (RM objects) between B9 and B10;
+; the M1 summary line is printed after B12 and before X2 so it stays on the
+; exit screen. 100 s = unload ok and M1 pass; 180 s = M1 failed, unload ok.
 ; Plain S7 (BMB_LOG, bmb_log.inc): GSP-RM takes BAR1 during B8, so the 5090
 ; console is dark from GSP-RM state load until GSP is unloaded (S6r3, S6 and
 ; S7 probes). From the B8 LOG marker line, output goes to the same 64 KiB host
@@ -70,8 +73,8 @@
 %error "BMB_STEP must be 2, 3, 4, 6, 7, 8 or 9"
 %endif
 %ifdef BMB_PROBE
-%if BMB_STEP != 6 && BMB_STEP != 7
-%error "BMB_PROBE is an S6 or S7 image"
+%if BMB_STEP != 6 && BMB_STEP != 7 && BMB_STEP != 8
+%error "BMB_PROBE is an S6, S7 or S8 image"
 %endif
 %define BMB_QUIET                       ; silent from the B8 marker (bmb_probe.inc)
 %elif BMB_STEP >= 7
@@ -559,6 +562,11 @@ run:
     jne .m2_ok
     mov byte [probe_code],PC_M_FAIL     ; S9: M1 or M2 failed, unload ok
 .m2_ok:
+%endif
+%endif
+%if BMB_STEP >= 8
+%ifndef BMB_LOG
+    call m1_summary                     ; S8 probe: keep M1 outcome on the exit screen
 %endif
 %endif
     say k_x2
