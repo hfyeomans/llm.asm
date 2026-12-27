@@ -49,8 +49,8 @@
 ; BMB_PROBE=1 at S8: the same as S7 plus M1 (RM objects) between B9 and B10;
 ; the M1 summary line is printed after B12 and before X2 so it stays on the
 ; exit screen. 100 s = unload ok and M1 pass; 180 s = M1 failed, unload ok;
-; the marker watchdog is 250 s (not a multiple of 20, so no outcome+160
-; exit-screen watchdog collides with it).
+; the marker watchdog is 360 s, outside the 200-340 s outcome + 160
+; exit-screen watchdog range.
 ; Plain S7 (BMB_LOG, bmb_log.inc): GSP-RM takes BAR1 during B8, so the 5090
 ; console is dark from GSP-RM state load until GSP is unloaded (S6r3, S6 and
 ; S7 probes). From the B8 LOG marker line, output goes to the same 64 KiB host

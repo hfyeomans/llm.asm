@@ -74,7 +74,7 @@
 %define PROBE_WD_B8_S 180               ; between outcomes and exit-screen codes
 %else
 %define PROBE_HANG_S 160                ; S8: above the last outcome (180)
-%define PROBE_WD_B8_S 250               ; not a multiple of 20: no collision with code + 160
+%define PROBE_WD_B8_S 360               ; outside the 200-340 outcome + 160 exit-screen range
 %endif
 %define PROBE_HB_TURNS 250              ; poll turns per Scroll Lock toggle
 
@@ -436,7 +436,7 @@ k_pb_key:
     db '  120 unload reply result nonzero    140 no unload reply in 10 s',10
     db '  160 other failure after INIT_DONE  180 M1 failed, unload ok',10
     db '  200-340 watchdog: CPU stuck in the exit screen (outcome + 160)',10
-    db '  250 watchdog: CPU stuck before B8 exit (no console, no GPU access)',10,0
+    db '  360 watchdog: CPU stuck before the exit screen',10,0
 %endif
 k_pb_mark: db 'B8 PROBE: console silent from here to the cold reset. Time this line.',10,0
 k_pb_exit: db 'PROBE exit: ',0

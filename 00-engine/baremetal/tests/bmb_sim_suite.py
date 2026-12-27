@@ -502,7 +502,7 @@ PROBE8_KEY = ["PROBE image: no console output from the B8 PROBE line to the cold
               "  120 unload reply result nonzero    140 no unload reply in 10 s",
               "  160 other failure after INIT_DONE  180 M1 failed, unload ok",
               "  200-340 watchdog: CPU stuck in the exit screen (outcome + 160)",
-              "  250 watchdog: CPU stuck before B8 exit (no console, no GPU access)"]
+              "  360 watchdog: CPU stuck before the exit screen"]
 probe8_cases = [
     ("probe8-pass", 0, "unload ok, GSP halted, bus master off", 100,
      ["M1 PASS (RM objects, readback, free). runlist GR0 00000001 COPY0 00000002",
@@ -525,6 +525,7 @@ for name, fault, _, reset_s, _, _ in probe7_cases:
                   ["--edu", "--mark", PROBE_MARK, "--timeout", str(reset_s + 60)], "probe", ""))
 if only:
     only += [c[5] for c in probe7_cases if c[0] in only and c[5]]
+    only += [c[5] for c in probe8_cases if c[0] in only and c[5]]
 if fw == "570":
     cases = [c for c in cases if c[1] <= 4 and not c[0].startswith("fault")]
 if fw == "620":
