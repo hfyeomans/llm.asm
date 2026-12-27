@@ -2926,6 +2926,44 @@ http_log_chat_done:
 
 %ifdef BMB_ENGINE
 ; ----------------------------------------------------------------------------
+; http_log_text: emit r14[0..r15) to the console sanitized: LF/CR become
+; " | ", other control bytes and non-ASCII bytes (>= 0x7f) become '.', so a
+; prompt or reply cannot garble the ASCII console or forge extra log lines.
+; ----------------------------------------------------------------------------
+http_log_text:
+    xor ebx,ebx
+.loop:
+    cmp rbx,r15
+    jae .out
+    movzx eax,byte [r14+rbx]
+    cmp al,10
+    je .sep
+    cmp al,13
+    je .sep
+    cmp al,0x20
+    jb .dot
+    cmp al,0x7f
+    jb .emitc
+.dot:
+    mov al,'.'
+    jmp .emitc
+.sep:
+    mov al,' '
+    call emit
+    mov al,'|'
+    call emit
+    mov al,' '
+    call emit
+    jmp .next
+.emitc:
+    call emit
+.next:
+    inc rbx
+    jmp .loop
+.out:
+    ret
+
+; ----------------------------------------------------------------------------
 ; http_log_prompt_reply: print the last user prompt and the generated reply
 ; text on the console / RAM log (bmb engine builds). The [LAN ...] stats line
 ; above carries only token counts otherwise. Text is emitted byte by byte (up
@@ -2968,19 +3006,7 @@ http_log_prompt_reply:
     jbe .p_go
     mov r15,HTTP_LOG_TEXT_MAX
 .p_go:
-    xor ebx,ebx
-.p_loop:
-    cmp rbx,r15
-    jae .p_trunc
-    movzx eax,byte [r14+rbx]
-    test al,al
-    jnz .p_emit
-    mov al,'.'
-.p_emit:
-    call emit
-    inc rbx
-    jmp .p_loop
-.p_trunc:
+    call http_log_text
     cmp r15,r13
     jae .prompt_end
     lea rdi,[k_lan_more]
@@ -2998,19 +3024,7 @@ http_log_prompt_reply:
     jbe .r_go
     mov r15,HTTP_LOG_TEXT_MAX
 .r_go:
-    xor ebx,ebx
-.r_loop:
-    cmp rbx,r15
-    jae .r_trunc
-    movzx eax,byte [r14+rbx]
-    test al,al
-    jnz .r_emit
-    mov al,'.'
-.r_emit:
-    call emit
-    inc rbx
-    jmp .r_loop
-.r_trunc:
+    call http_log_text
     cmp r15,r13
     jae .done
     lea rdi,[k_lan_more]
