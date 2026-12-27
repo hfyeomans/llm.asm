@@ -2902,6 +2902,9 @@ http_log_chat_done:
     call print_dec
     say k_lan_log3
     call nl
+%ifdef BMB_ENGINE
+    call http_log_prompt_reply
+%endif
 
     ; Re-display interactive You> prompt if TUI chat is active
     cmp byte [tui_active],0
@@ -2920,6 +2923,121 @@ http_log_chat_done:
     pop r12
     pop rbx
     ret
+
+%ifdef BMB_ENGINE
+; ----------------------------------------------------------------------------
+; http_log_text: emit r14[0..r15) to the console sanitized: LF/CR become
+; " | ", other control bytes and non-ASCII bytes (>= 0x7f) become '.', so a
+; prompt or reply cannot garble the ASCII console or forge extra log lines.
+; ----------------------------------------------------------------------------
+http_log_text:
+    xor ebx,ebx
+.loop:
+    cmp rbx,r15
+    jae .out
+    movzx eax,byte [r14+rbx]
+    cmp al,10
+    je .sep
+    cmp al,13
+    je .sep
+    cmp al,0x20
+    jb .dot
+    cmp al,0x7f
+    jb .emitc
+.dot:
+    mov al,'.'
+    jmp .emitc
+.sep:
+    mov al,' '
+    call emit
+    mov al,'|'
+    call emit
+    mov al,' '
+    call emit
+    jmp .next
+.emitc:
+    call emit
+.next:
+    inc rbx
+    jmp .loop
+.out:
+    ret
+
+; ----------------------------------------------------------------------------
+; http_log_prompt_reply: print the last user prompt and the generated reply
+; text on the console / RAM log (bmb engine builds). The [LAN ...] stats line
+; above carries only token counts otherwise. Text is emitted byte by byte (up
+; to HTTP_LOG_TEXT_MAX bytes) so it needs no NUL termination; a NUL prints as
+; '.'. The REPLY line is printed only when the non-stream collector filled
+; http_gen_buf.
+; ----------------------------------------------------------------------------
+%define HTTP_LOG_TEXT_MAX 160
+http_log_prompt_reply:
+    push rbx
+    push r12
+    push r13
+    push r14
+    push r15
+    xor r12d,r12d                       ; prompt text_ptr
+    xor r13d,r13d                       ; prompt text_len
+    mov rcx,[http_req_msg_count]
+    test rcx,rcx
+    jz .got_prompt
+    lea rbx,[http_msgs]
+.find:
+    dec rcx
+    imul rax,rcx,HTTP_MSG_ENTRY_SZ
+    cmp qword [rbx+rax],1               ; role 1 = user
+    jne .next
+    mov r12,[rbx+rax+8]
+    mov r13,[rbx+rax+16]
+    jmp .got_prompt
+.next:
+    test rcx,rcx
+    jnz .find
+.got_prompt:
+    lea rdi,[k_lan_prompt]
+    call puts
+    test r12,r12
+    jz .prompt_end
+    mov r14,r12
+    mov r15,r13
+    cmp r15,HTTP_LOG_TEXT_MAX
+    jbe .p_go
+    mov r15,HTTP_LOG_TEXT_MAX
+.p_go:
+    call http_log_text
+    cmp r15,r13
+    jae .prompt_end
+    lea rdi,[k_lan_more]
+    call puts
+.prompt_end:
+    call nl
+    mov r15d,[http_gen_len]
+    test r15d,r15d
+    jz .done
+    lea rdi,[k_lan_reply]
+    call puts
+    lea r14,[http_gen_buf]
+    mov r13,r15
+    cmp r15,HTTP_LOG_TEXT_MAX
+    jbe .r_go
+    mov r15,HTTP_LOG_TEXT_MAX
+.r_go:
+    call http_log_text
+    cmp r15,r13
+    jae .done
+    lea rdi,[k_lan_more]
+    call puts
+.done:
+    call nl
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+%endif
 
 ; ----------------------------------------------------------------------------
 ; http_handle_chat(rdi=tcb, rsi=body_ptr, edx=body_len)
