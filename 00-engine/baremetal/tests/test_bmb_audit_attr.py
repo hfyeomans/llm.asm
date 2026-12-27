@@ -20,4 +20,29 @@ assert attr_call(["mov esi, 0x3", "mov edx, 0x8000", "add edx, 4"]) is None
 assert attr_call(["mov esi, 0x3", "mov edx, dword ptr [rdi]"]) is None
 assert attr_call(["mov esi, 0x3"]) is None
 assert attr_call(["xor edx, edx"]) is None
+# Aliases of esi/edx are writes too, even when they set the same bits.
+for bad in (
+    "mov rsi, 0x4", "mov si, 0x4", "mov sil, 0x4",
+    "mov rdx, 0x8400", "mov dx, 0x400", "mov dl, 0x1", "mov dh, 0x1",
+    "xor rsi, rsi", "xor rdx, rdx", "add esi, 4", "lea rdx, [rsi + 0x8]",
+    "pop rdx", "xchg esi, eax", "xchg eax, edx", "setne dl",
+):
+    assert attr_call(["mov esi, 0x3", "mov edx, 0x8000", bad]) is None, bad
+# Implicit writers: sign extension, mul/div/idiv/one-operand imul, CPU and
+# timestamp reads, and string moves that advance rsi.
+for bad in (
+    "cdq", "cwd", "cqo", "mul ecx", "div rcx", "idiv ecx", "imul ecx",
+    "cpuid", "rdtsc", "rdtscp", "xgetbv",
+    "rep movs byte ptr es:[rdi], byte ptr ds:[rsi]",
+    "movs byte ptr es:[rdi], byte ptr ds:[rsi]", "cmpsb",
+):
+    assert attr_call(["mov esi, 0x3", "mov edx, 0x8000", bad]) is None, bad
+# Reads of esi/edx, memory stores and other destination registers are fine.
+for ok in (
+    "cmp esi, 0x4", "test edx, edx", "push rdx", "mov [rdi], esi",
+    "mov dword ptr [rdi], edx", "imul eax, ecx, 0x3",
+    "movsd xmm0, qword ptr [rsi]",
+):
+    assert attr_call(["mov esi, 0x3", "mov edx, 0x8000", ok]) == (
+        "mov esi, 0x3", "mov edx, 0x8000"), ok
 print("PASS bmb_audit attr_call: final register values, overwritten masks and unsupported writes")

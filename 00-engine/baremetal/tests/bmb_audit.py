@@ -284,29 +284,79 @@ core_attr = [(f, w) for f, w in attr if f != "eh_pool_alloc"]
 def attr_call(w):
     """Final (operation, attributes) reaching one PciIo->Attributes call.
 
-    Tracks esi/edx through the preceding window. An unsupported write to
-    either register (not mov immediate or xor self) returns None so the audit
-    rejects the image rather than trusting an earlier assignment.
+    Tracks esi/edx through the preceding window. Any instruction that can
+    write either register through an alias (rsi/si/sil, rdx/dx/dl/dh), a
+    string move/load/compare (rsi advances), or an implicit result (cdq, cwd,
+    cqo, cpuid, rdtsc, rdtscp, xgetbv, rdmsr, rdpmc, rdpru, cmpxchg8b/16b,
+    and one-operand mul/div/idiv/imul) returns None so the audit rejects the
+    image rather than trusting an earlier assignment. Only `mov esi/edx,
+    0x<imm>` and self-`xor esi/edx` are tracked.
     """
+    aliases = {"esi": "esi", "rsi": "esi", "si": "esi", "sil": "esi",
+               "edx": "edx", "rdx": "edx", "dx": "edx", "dl": "edx", "dh": "edx"}
+    # First operand is read, not written (or the instruction writes no GPR).
+    no_write_first = {
+        "bt", "call", "cli", "clflush", "cmp", "fxsave", "fxrstor", "hlt",
+        "int", "int3", "invlpg", "jmp", "lfence", "lgdt", "lidt", "lldt",
+        "ltr", "mfence", "nop", "pause", "prefetchnta", "prefetcht0",
+        "prefetcht1", "prefetcht2", "prefetchw", "push", "ret", "sfence",
+        "sti", "test", "ud2", "wbinvd", "xrstor", "xsave", "xsaveopt",
+    }
+    implicit_edx = {
+        "cdq", "cwd", "cqo", "cpuid", "rdtsc", "rdtscp", "xgetbv",
+        "rdmsr", "rdpmc", "rdpru", "cmpxchg8b", "cmpxchg16b",
+    }
+    implicit_rdx_1op = {"mul", "div", "idiv", "imul"}
+    string_writes_rsi = {
+        "movs", "movsb", "movsw", "movsd", "movsq",
+        "lods", "lodsb", "lodsw", "lodsd", "lodsq",
+        "cmps", "cmpsb", "cmpsw", "cmpsd", "cmpsq",
+    }
+    multi_dest = {"mulx"}          # writes both of its first two operands
+
+    def alias(operand):
+        return aliases.get(operand.strip())
+
     regs = {"esi": None, "edx": None}
     for ins in w:
-        m = re.match(r"([a-z0-9]+)\s+(.+)$", ins)
-        if not m:
+        toks = ins.split()
+        if not toks:
             continue
-        op, args = m[1], m[2]
-        dst = args.split(",", 1)[0].strip()
-        if dst not in regs:
-            continue
-        if op == "mov":
-            src = args.split(",", 1)[1].strip() if "," in args else ""
-            mm = re.fullmatch(r"0x([0-9a-f]+)", src)
-            if not mm:
+        op, args = toks[0], " ".join(toks[1:])
+        if op in ("rep", "repe", "repz", "repne", "repnz", "lock"):
+            if not args:
                 return None
-            regs[dst] = int(mm[1], 16)
-        elif op == "xor" and args.split(",", 1)[1].strip() == dst:
-            regs[dst] = 0
-        else:
+            parts = args.split(None, 1)
+            op, args = parts[0], (parts[1] if len(parts) > 1 else "")
+        ops = [x.strip() for x in args.split(",")] if args.strip() else []
+        if op in implicit_edx:
             return None
+        if op in implicit_rdx_1op and len(ops) <= 1:
+            return None
+        if op in string_writes_rsi and not any("xmm" in x for x in ops):
+            return None
+        if op in multi_dest and any(alias(x) for x in ops[:2]):
+            return None
+        written = set()
+        if op in ("xchg", "xadd") and len(ops) >= 2:
+            written.update(filter(None, (alias(ops[0]), alias(ops[1]))))
+        elif op not in no_write_first and ops:
+            written.add(alias(ops[0]))
+        written.discard(None)
+        if not written:
+            continue
+        dst = ops[0] if ops else ""
+        if dst in regs and len(ops) == 2:
+            if op == "mov":
+                mm = re.fullmatch(r"0x([0-9a-f]+)", ops[1])
+                if not mm:
+                    return None
+                regs[dst] = int(mm[1], 16)
+                continue
+            if op == "xor" and ops[1] == dst:
+                regs[dst] = 0
+                continue
+        return None
     if regs["esi"] is None or regs["edx"] is None:
         return None
     return (f"mov esi, 0x{regs['esi']:x}", f"mov edx, 0x{regs['edx']:x}")
