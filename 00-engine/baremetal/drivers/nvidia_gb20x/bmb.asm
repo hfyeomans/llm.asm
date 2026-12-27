@@ -3009,8 +3009,11 @@ b9_report:
 ; B10, OGKM kgspUnloadRm order (kernel_gsp.c:5211-5282): UNLOADING_GUEST_DRIVER
 ; and doorbell; reply (10 s) and its rpc_result; then, whatever the reply did,
 ; MAILBOX0 & 0x80000000 suspended (2 s, kernel_gsp_tu102.c:348) and RISC-V
-; halted (4 s, kernel_falcon_ga102.c:290-291). Each outcome is printed; any
-; failure ends in X1 after the state report.
+; halted (4 s, kernel_falcon_ga102.c:290-291). 620 has no unload reply: OGKM
+; 620 kgspUnloadRm waits for the processor suspend through kgspRecvPoll
+; (gpuRpcConditionWait, 1.5 x the 4 s default timeout = 6 s) while draining
+; STATQ events, so chk_unloaded/chk_halted drain one STATQ message per turn.
+; Each outcome is printed; any failure ends in X1 after the state report.
 b10_unload:
     push r12
     push r13
@@ -3029,7 +3032,9 @@ b10_unload:
 %if BMB_FW == 620
     ; 620: GMCAPI GSP_SUSPEND is fire and forget (OGKM 620 kernel_gsp.c:6994,
     ; gmcapi_table.h GMCAPI_FLAGS_FIRE_AND_FORGET): no reply to wait for, go
-    ; straight to the MAILBOX0 suspend and RISC-V halt polls.
+    ; straight to the MAILBOX0 suspend and RISC-V halt polls. Clear want_event
+    ; so chk_statq logs any stray GMCAPI response instead of matching it.
+    mov dword [want_event],0
     jmp .suspend
 %else
     mov dword [want_event],RPC_FN_UNLOADING_GUEST_DRIVER
@@ -3064,14 +3069,22 @@ b10_unload:
     say k_e_unload_send
     mov r13d,1
 .suspend:
+%if BMB_FW == 620
+    poll_until chk_unloaded,6000       ; OGKM 620 kgspRecvPoll timeout (1.5 x 4 s)
+%else
     poll_until chk_unloaded,2000
+%endif
     push rax
     show k_mb0_b10,[last_mb0],8
     pop rax
     lea rdi,[k_suspended]
     test eax,eax
     jnz .say_suspend
+%if BMB_FW == 620
+    lea rdi,[k_not_suspended_620]
+%else
     lea rdi,[k_not_suspended]
+%endif
     mov r13d,1
 .say_suspend:
     call puts
@@ -3110,6 +3123,9 @@ chk_unloaded:
 %ifdef BMB_QUIET
     call probe_tick                     ; turn count and heartbeat, no GPU access
 %endif
+%if BMB_FW == 620
+    call chk_statq                      ; 620: drain/print GSP events while waiting
+%endif
     mov edi,NV_GSP_MAILBOX0
     call gpu_rd32
     mov [last_mb0],eax
@@ -3121,6 +3137,9 @@ chk_unloaded:
 chk_halted:
 %ifdef BMB_QUIET
     call probe_tick
+%endif
+%if BMB_FW == 620
+    call chk_statq                      ; 620: drain/print GSP events while waiting
 %endif
     mov edi,NV_GSP_RISCV_CPUCTL
     call gpu_rd32
@@ -4111,6 +4130,7 @@ k_unload_res: db 'unload reply result ',0
 k_mb0_b10: db 'MAILBOX0 ',0
 k_suspended: db ' suspended',10,0
 k_not_suspended: db ' not suspended after 2 s',10,0
+k_not_suspended_620: db ' not suspended after 6 s',10,0
 k_halted: db ' halted',10,0
 k_not_halted: db ' not halted after 4 s',10,0
 k_b11: db 'B11 post-unload reads',10,0

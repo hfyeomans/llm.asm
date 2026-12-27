@@ -575,6 +575,15 @@ if fw == "620":
     for i, c in enumerate(probe7_cases):
         if c[0] == "probe7-pass":
             probe7_cases[i] = (c[0], c[1], c[2], c[3], p7_pass_620, c[5])
+    # 620 S7 failure regression: GSP_SUSPEND is consumed, GSP posts an
+    # OS_ERROR_LOG on STATQ and never suspends. B10 must drain/print that event
+    # (rptr follows wptr to 5) and still fail on MAILBOX0/CPUCTL.
+    probe7_cases.append(("probe7-suspend-fail", 10, "other failure after GSP_INIT_DONE 0", 160,
+                         ["event 1006", " errString: sim os error log",
+                          "MAILBOX0 00000000 not suspended after 6 s",
+                          "RISC-V CPUCTL 00000080 not halted after 4 s",
+                          "X1: unload did not complete.",
+                          "CMDQ wptr 00000002 GSP rptr 00000002 STATQ wptr 00000005 CPU rptr 00000005"], None))
     for i, c in enumerate(probe_cases):
         if c[0] == "probe-nonzero":
             probe_cases[i] = (c[0], c[1], c[2], c[3],
@@ -589,7 +598,7 @@ if fw == "620":
                           ["--edu", "--mark", PROBE_MARK, "--timeout", "330"], "probe", ""))
     for name, fault, _, reset_s, *_ in probe7_cases:
         if name in ("probe7-pass", "probe7-nonzero", "probe7-timeout", "probe7-errlog",
-                    "probe7-stuck-exit", "probe7-stuck-b8", "probe7-stuck-b10"):
+                    "probe7-suspend-fail", "probe7-stuck-exit", "probe7-stuck-b8", "probe7-stuck-b10"):
             cases.append((name, 7, f"-sim-probe-f{fault}", f"{SIM} -DBMB_PROBE=1 -DBMB_FAULT={fault}", "bmb.iso",
                           ["--edu", "--mark", PROBE_MARK, "--timeout", str(reset_s + 60)], "probe", ""))
 
@@ -626,8 +635,8 @@ def probe_check(name, raw, qout):
         bad.append("guest did not reset")
     shown = re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "\n", after).replace("\r", "")
     never = PROBE7_NEVER if s7 else PROBE_NEVER
-    if s7 and not twin:                 # init failed: no B9, no BAR0 state dump
-        never = never + ["B9 report", "B10 unload", "HWCFG2", "MAILBOX0"]
+    if s7 and not twin and outcome != "other failure after GSP_INIT_DONE 0":
+        never = never + ["B9 report", "B10 unload", "HWCFG2", "MAILBOX0"]   # init failed
     bad += [f"after the marker: {n!r}" for n in never if n in shown]
     if outcome is None:
         return bad

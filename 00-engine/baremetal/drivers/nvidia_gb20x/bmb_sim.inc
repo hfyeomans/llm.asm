@@ -925,9 +925,15 @@ sim620_gsp_init:
     jmp .out
 
 ; sim620_suspend: GMCAPI GSP_SUSPEND (fire and forget): GSP suspends and the
-; RISC-V core halts, the same state the 610 unload reply path sets.
+; RISC-V core halts, the same state the 610 unload reply path sets. Fault 10
+; models the hardware S7 failure: GSP consumes GSP_SUSPEND, posts an error log
+; on STATQ, and never suspends (B10 must drain the log, then fail on MB0/CPUCTL).
 sim620_suspend:
 %if BMB_FAULT == 10
+    lea rsi,[sim_errlog_body]
+    mov edx,SIM_ERRLOG_BYTES
+    mov ecx,EV_OS_ERROR_LOG
+    call sim_post
     ret                                 ; never suspends: the B10 poll fails
 %else
     mov dword [sim_mb0],MAILBOX0_UNLOADED
