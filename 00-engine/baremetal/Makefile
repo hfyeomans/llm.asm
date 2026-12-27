@@ -268,8 +268,14 @@ bmload-test: tests/bmload_qemu_test.py
 # BM-B firmware inputs (GB202 GSP boot + M1 RM objects, see drivers/nvidia_gb20x).
 # Firmware blobs come from local user downloads and are written under build/ only.
 BMB_FW ?= 610
+ifeq ($(BMB_FW),620)
+# Quorra 620.70.10 inputs; override BMB_OGKM / BMB_GSP for other paths.
+BMB_OGKM ?= build/open-gpu-kernel-modules-620.70.10
+BMB_GSP ?= /lib/firmware/nvidia/620.70.10/gsp_ga10x.bin
+else
 BMB_OGKM ?= $(NVIDIA)
 BMB_GSP ?= $(GSP_FIRMWARE)
+endif
 BMB_RUN ?=
 BMB_MEDIA := build/bmb-media-$(BMB_FW)
 
