@@ -48,9 +48,10 @@
 ;   160 s + outcome  watchdog: CPU stuck in the exit screen (200 to 320)
 ; BMB_PROBE=1 at S8: the same as S7 plus M1 (RM objects) between B9 and B10;
 ; the M1 summary line is printed after B12 and before X2 so it stays on the
-; exit screen. 100 s = unload ok and M1 pass; 180 s = M1 failed, unload ok;
-; the marker watchdog is 360 s, outside the 200-340 s outcome + 160
-; exit-screen watchdog range.
+; exit screen. S8 outcome times are offset by 100 s (140-280 s) so slow M1
+; RPC waits (up to 16 x 10 s) cannot push a successful 200 s run into another
+; outcome's window; the marker watchdog is 290 s, between the outcomes and the
+; 300-440 s outcome + 160 exit-screen watchdog range.
 ; Plain S7 (BMB_LOG, bmb_log.inc): GSP-RM takes BAR1 during B8, so the 5090
 ; console is dark from GSP-RM state load until GSP is unloaded (S6r3, S6 and
 ; S7 probes). From the B8 LOG marker line, output goes to the same 64 KiB host
@@ -2134,6 +2135,13 @@ b8_init_done:
     cmp dword [rx_wire+RX_HDR+16],0
 %endif
     jne .init_failed
+%if BMB_FW == 620
+%if BMB_STEP >= 8
+    lea rsi,[rx_wire+RX_HDR+40]         ; GMCAPI GSP_INIT response NVKV
+    mov edx,[rx_wire+RX_HDR+4]
+    call m_decode_static_nvkv
+%endif
+%endif
     mov eax,1
     jmp .out
 .init_failed:

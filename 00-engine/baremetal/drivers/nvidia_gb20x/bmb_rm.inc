@@ -49,6 +49,7 @@
 %define M_NAME_BYTES 68
 %define M_ARCH_BYTES 16
 %define M_STATIC_NAME 1352              ; gpuNameString[64]
+%define M_STATIC_SHORT 1416             ; gpuShortNameString[64]
 %if BMB_STEP >= 9
 ; S9e: an internal client (RS_CLIENT_INTERNAL_HANDLE_BASE 0xC1E00000 | 4,
 ; g_resserv_nvoc.h:176; serverIsClientInternal rs_server.c:2696-2702), as
@@ -72,6 +73,305 @@
 %define M_TX_BYTES 4096                 ; RPC body: 40 + 3212 device-info params fit
 %endif
 
+%if BMB_FW == 620
+; m_decode_static_nvkv(rsi = NVKV bytes, edx = bytes): decode the 620 GSP_INIT
+; response static config into m_static. 620 no longer serves the
+; GET_GSP_STATIC_INFO RPC (GSP-RM returns NV_ERR_INVALID_FUNCTION); OGKM 620
+; decodes this NVKV stream instead (_kgspDecodeGspStaticInfo). Only the fields
+; M1 uses are stored: FB length, regions, handles, name, BAR PDEs, WPR layout.
+; eax = 1 when decoded and the FB length/region count are sane.
+m_decode_static_nvkv:
+    push rbx
+    push r12
+    push r13
+    push r14
+    push r15
+    lea rdi,[m_static]
+    xor eax,eax
+    mov ecx,STATIC_BYTES/8
+    rep stosq
+    mov byte [m_static_ok],0
+    mov rbx,rsi
+    mov r12d,edx
+    shr r12d,3
+    jz .bad
+.loop:
+    test r12d,r12d
+    jz .done
+    mov rax,[rbx]
+    add rbx,8
+    dec r12d
+    mov r14d,eax
+    and r14d,0xffff                 ; key
+    mov r15d,eax
+    shr r15d,16
+    and r15d,0xfff                  ; index
+    mov rcx,rax
+    shr rcx,32                      ; count / imm32
+    mov edx,eax
+    shr edx,28
+    and edx,0xf                     ; opcode
+    cmp edx,0
+    je .imm32
+    cmp edx,1
+    je .seq32
+    cmp edx,2
+    je .seq64
+    cmp edx,3
+    je .array8
+    cmp edx,4
+    je .array32
+    cmp edx,5
+    je .array64
+    jmp .bad
+.imm32:
+    mov eax,ecx
+    call nvkv_u32
+    jmp .loop
+.seq32:
+    mov r13d,ecx
+    lea eax,[r13+1]
+    shr eax,1
+    cmp r12d,eax
+    jb .bad
+    sub r12d,eax
+    xor r9d,r9d
+.seq32_loop:
+    cmp r9d,r13d
+    jae .seq32_end
+    mov eax,[rbx+r9*4]
+    call nvkv_u32
+    inc r14d
+    inc r9d
+    jmp .seq32_loop
+.seq32_end:
+    lea eax,[r13+1]
+    shr eax,1
+    shl rax,3
+    add rbx,rax
+    jmp .loop
+.seq64:
+    mov r13d,ecx
+    cmp r12d,r13d
+    jb .bad
+    sub r12d,r13d
+    xor r9d,r9d
+.seq64_loop:
+    cmp r9d,r13d
+    jae .seq64_end
+    mov rdx,[rbx+r9*8]
+    call nvkv_u64
+    inc r14d
+    inc r9d
+    jmp .seq64_loop
+.seq64_end:
+    mov eax,r13d
+    shl rax,3
+    add rbx,rax
+    jmp .loop
+.array8:
+    mov r13d,ecx
+    lea eax,[r13+7]
+    shr eax,3
+    cmp r12d,eax
+    jb .bad
+    sub r12d,eax
+    mov rdx,rbx
+    mov ecx,r13d
+    call nvkv_bytes
+    lea eax,[r13+7]
+    shr eax,3
+    shl rax,3
+    add rbx,rax
+    jmp .loop
+.array32:
+    mov r13d,ecx
+    lea eax,[r13+1]
+    shr eax,1
+    cmp r12d,eax
+    jb .bad
+    sub r12d,eax
+    test r13d,r13d
+    jz .array32_end
+    mov eax,[rbx]
+    call nvkv_u32
+.array32_end:
+    lea eax,[r13+1]
+    shr eax,1
+    shl rax,3
+    add rbx,rax
+    jmp .loop
+.array64:
+    mov r13d,ecx
+    cmp r12d,r13d
+    jb .bad
+    sub r12d,r13d
+    test r13d,r13d
+    jz .array64_end
+    mov rdx,[rbx]
+    call nvkv_u64
+.array64_end:
+    mov eax,r13d
+    shl rax,3
+    add rbx,rax
+    jmp .loop
+.done:
+    mov rax,[m_static+STATIC_FB_LENGTH]
+    test rax,rax
+    jz .bad
+    mov eax,[m_static+STATIC_REGION_COUNT]
+    test eax,eax
+    jz .bad
+    cmp eax,16
+    ja .bad
+    mov byte [m_static_ok],1
+    mov eax,1
+    jmp .out
+.bad:
+    xor eax,eax
+.out:
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+; nvkv_u32(eax = value, r14d = key, r15d = index): store the 32-bit fields.
+nvkv_u32:
+    cmp r14d,0x0010
+    je .count
+    cmp r14d,0x0012
+    je .flags
+    cmp r14d,0x0ff0
+    je .client
+    cmp r14d,0x0ff1
+    je .device
+    cmp r14d,0x0ff2
+    je .subdev
+    ret
+.count:
+    cmp eax,16
+    ja .ret
+    mov [m_static+STATIC_REGION_COUNT],eax
+    ret
+.flags:
+    cmp r15d,16
+    jae .ret
+    imul ecx,r15d,STATIC_REGION_BYTES
+    lea rdi,[m_static+STATIC_REGION_ARRAY]
+    add rdi,rcx
+    xor ecx,ecx
+    test eax,1
+    setnz cl
+    mov [rdi+28],cl
+    xor ecx,ecx
+    test eax,2
+    setnz cl
+    mov [rdi+29],cl
+    xor ecx,ecx
+    test eax,4
+    setnz cl
+    mov [rdi+30],cl
+    ret
+.client:
+    mov [m_static+STATIC_CLIENT],eax
+    ret
+.device:
+    mov [m_static+STATIC_DEVICE],eax
+    ret
+.subdev:
+    mov [m_static+STATIC_SUBDEVICE],eax
+.ret:
+    ret
+
+; nvkv_u64(rdx = value, r14d = key, r15d = index): store the 64-bit fields.
+nvkv_u64:
+    cmp r14d,0x1010
+    je .fblen
+    cmp r14d,0x1020
+    je .bar1
+    cmp r14d,0x1021
+    je .bar2
+    cmp r14d,0x1080
+    je .wpr0
+    cmp r14d,0x1081
+    je .wpr1
+    cmp r14d,0x1011
+    je .rbase
+    cmp r14d,0x1012
+    je .rlimit
+    cmp r14d,0x1013
+    je .rres
+    ret
+.fblen:
+    mov [m_static+STATIC_FB_LENGTH],rdx
+    ret
+.bar1:
+    mov [m_static+STATIC_BAR1_PDE],rdx
+    ret
+.bar2:
+    mov [m_static+STATIC_BAR2_PDE],rdx
+    ret
+.wpr0:
+    mov [m_static+STATIC_WPR_LAYOUT],rdx
+    ret
+.wpr1:
+    mov [m_static+STATIC_WPR_LAYOUT+8],rdx
+    ret
+.rbase:
+    cmp r15d,16
+    jae .ret
+    imul ecx,r15d,STATIC_REGION_BYTES
+    lea rdi,[m_static+STATIC_REGION_ARRAY]
+    add rdi,rcx
+    mov [rdi],rdx
+    ret
+.rlimit:
+    cmp r15d,16
+    jae .ret
+    imul ecx,r15d,STATIC_REGION_BYTES
+    lea rdi,[m_static+STATIC_REGION_ARRAY]
+    add rdi,rcx
+    mov [rdi+8],rdx
+    ret
+.rres:
+    cmp r15d,16
+    jae .ret
+    imul ecx,r15d,STATIC_REGION_BYTES
+    lea rdi,[m_static+STATIC_REGION_ARRAY]
+    add rdi,rcx
+    mov [rdi+16],rdx
+.ret:
+    ret
+
+; nvkv_bytes(rdx = bytes, ecx = count, r14d = key, r15d = index): strings.
+nvkv_bytes:
+    cmp r14d,0x2000
+    je .name
+    cmp r14d,0x2001
+    je .short
+    ret
+.name:
+    cmp ecx,63
+    jbe .name_n
+    mov ecx,63
+.name_n:
+    lea rdi,[m_static+M_STATIC_NAME]
+    mov rsi,rdx
+    rep movsb
+    ret
+.short:
+    cmp ecx,63
+    jbe .short_n
+    mov ecx,63
+.short_n:
+    lea rdi,[m_static+M_STATIC_SHORT]
+    mov rsi,rdx
+    rep movsb
+    ret
+%endif
+
 ; m1_rm: the steps above. Sets m_ok = 1 when all passed.
 m1_rm:
     push rbx
@@ -80,6 +380,14 @@ m1_rm:
     mov byte [phase],0x0d
     say k_m1
     mov byte [m_step],1
+%if BMB_FW == 620
+    cmp byte [m_static_ok],0
+    jne .static_ok
+    say k_m_bad_nvkv
+    mov dword [m_nv_status],0x40
+    jmp .fail
+.static_ok:
+%else
     call m_clear
     mov edx,STATIC_BYTES
     mov ecx,RPC_FN_STATIC_INFO
@@ -90,6 +398,7 @@ m1_rm:
     lea rdi,[m_static]
     mov ecx,STATIC_BYTES
     rep movsb
+%endif
     lea rdi,[m_static]
     mov esi,STATIC_BYTES
     lea rdx,[m_sum]
@@ -545,6 +854,7 @@ k_m1_fail: db 'M1 FAIL at step ',0
 k_m1_sum_ok: db 'M1 PASS (RM objects, readback, free).',0
 k_m1_sum_fail: db 'M1 FAIL step ',0
 k_m_bad_static: db 'M1: static info failed its region checks.',10,0
+k_m_bad_nvkv: db 'M1: GSP_INIT static info NVKV decode failed.',10,0
 k_m_bad_di: db 'M1: device info numEntries over 32.',10,0
 k_m_not_sent: db 'M1: RPC not sent (CMDQ full or doorbell refused).',10,0
 k_m_timeout: db 'M1: no reply in 10 s, function ',0
@@ -586,4 +896,5 @@ m_step: resb 1
 m_fail_step: resb 1
 m_ok: resb 1
 m_client_up: resb 1
+m_static_ok: resb 1
 %endmacro

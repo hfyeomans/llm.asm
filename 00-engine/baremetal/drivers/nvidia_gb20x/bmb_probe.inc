@@ -73,8 +73,8 @@
 %define PROBE_HANG_S 160                ; above the last outcome (160) + 20
 %define PROBE_WD_B8_S 180               ; between outcomes and exit-screen codes
 %else
-%define PROBE_HANG_S 160                ; S8: above the last outcome (180)
-%define PROBE_WD_B8_S 360               ; outside the 200-340 outcome + 160 exit-screen range
+%define PROBE_HANG_S 160                ; S8: above the last outcome (280) + 20
+%define PROBE_WD_B8_S 290               ; between outcomes (140-280) and exit-screen codes (300+)
 %endif
 %define PROBE_HB_TURNS 250              ; poll turns per Scroll Lock toggle
 
@@ -198,6 +198,9 @@ probe_exit:
     push r12
     movzx eax,byte [probe_code]
     imul eax,eax,PROBE_STEP_S
+%if BMB_STEP >= 8
+    add eax,100                         ; S8: M1 can take up to 16 x 10 s; keep success > 180 s
+%endif
     mov [pb_code_s],eax
     ; Watchdog: fires code + PROBE_HANG_S s after the marker.
     mov eax,[pb_turns]
@@ -431,12 +434,13 @@ k_pb_key:
 k_pb_key:
     db 'PROBE image: no console output from the B8 PROBE line to the cold reset.',10
     db 'S8 seconds from the B8 PROBE line to the reset (picture lost, then POST):',10
-    db '   40 GSP_INIT_DONE result nonzero    60 no GSP_INIT_DONE in 10 s',10
-    db '   80 other failure in B8            100 unload ok, M1 pass',10
-    db '  120 unload reply result nonzero    140 no unload reply in 10 s',10
-    db '  160 other failure after INIT_DONE  180 M1 failed, unload ok',10
-    db '  200-340 watchdog: CPU stuck in the exit screen (outcome + 160)',10
-    db '  360 watchdog: CPU stuck before the exit screen',10,0
+    db '  140 GSP_INIT_DONE result nonzero   160 no GSP_INIT_DONE in 10 s',10
+    db '  180 other failure in B8            200 unload ok, M1 pass',10
+    db '  220 unload reply result nonzero    240 no unload reply in 10 s',10
+    db '  260 other failure after INIT_DONE  280 M1 failed, unload ok',10
+    db '  300-440 watchdog: CPU stuck in the exit screen (outcome + 160)',10
+    db '  290 watchdog: CPU stuck before the exit screen',10
+    db '  Codes are 20 s apart; take the largest code at or below R + 5 s.',10,0
 %endif
 k_pb_mark: db 'B8 PROBE: console silent from here to the cold reset. Time this line.',10,0
 k_pb_exit: db 'PROBE exit: ',0
