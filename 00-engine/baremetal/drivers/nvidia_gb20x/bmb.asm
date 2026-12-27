@@ -22,7 +22,7 @@
 ; Exits: X0 = print, return EFI_SUCCESS, no GPU state changed; X1 = hold 60 s
 ; for capture, then ResetSystem(EfiResetCold); X2 = clean return after unload.
 ;
-; Build: make bmb BMB_STEP=<2|3|4|6|7|8> [BMB_FW=610|620|570] (from 00-engine/baremetal).
+; Build: make bmb BMB_STEP=<2|3|4|6|7|8> [BMB_FW=610|620|570] (570: S2-S4 only; from 00-engine/baremetal).
 ; Test seams, never in a hardware image: BMB_SIM (simulated GB202 behind a
 ; QEMU PCI device), BMB_FAULT=<n> (sim fault injection), BMB_DUMP (hex dump of
 ; every built structure), BMB_HOLD_S (shorter holds).

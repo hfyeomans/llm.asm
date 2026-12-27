@@ -63,9 +63,8 @@
 %define EH_SLOT 0x1000
 %define EH_SLOTS 32
 %define EH_SLOT_DW ((EH_SLOT / 4) - 6 - 5)
-%define EH_ALLOC_MAX_ADDRESS 1          ; EFI_ALLOCATE_TYPE AllocateMaxAddress
-%ifndef BS_FREE_PAGES
-%define BS_FREE_PAGES 48
+%ifndef ATTR_DUAL_ADDRESS_CYCLE
+%define ATTR_DUAL_ADDRESS_CYCLE 0x8000  ; EFI_PCI_IO_ATTRIBUTE_DUAL_ADDRESS_CYCLE
 %endif
 %ifndef EH_WATCHDOG
 %define EH_WATCHDOG watchdog          ; (edi = code), as bmb.asm's
@@ -252,12 +251,16 @@ eh_tsc_rate:
 ; device address must equal the host address (identity GPU VA) and end below
 ; GSP's VA window. AllocateBuffer takes no address limit, and firmware may
 ; place it above 4 GB once a driver (e.g. the GOP) has enabled
-; DUAL_ADDRESS_CYCLE; then the buffer goes back and AllocatePages takes one
-; below the window. Map's device == host check covers both.
+; DUAL_ADDRESS_CYCLE. Then the buffer goes back and DUAL_ADDRESS_CYCLE is
+; cleared through PciIo->Attributes: AllocateBuffer memory is the only memory
+; UEFI 14.4.13 allows Map(BusMasterCommonBuffer) on, and with the attribute
+; clear its Map device address must fall in the 32-bit space. The attribute
+; is restored after the Map. Map's device == host check covers the result.
 eh_pool_alloc:
     mov rax,EH_POOL + 0x200000
     shr rax,12
     mov [eh_pool_pages],rax
+    mov byte [eh_dac],0
     mov rdi,[pci_io]
     mov esi,ALLOCATE_ANY_PAGES
     mov edx,EFI_BOOT_SERVICES_DATA
@@ -269,7 +272,6 @@ eh_pool_alloc:
     test rax,rax
     js .alloc_fail
     mov byte [eh_up],1
-    mov byte [eh_low],0
     mov rax,[eh_pool_pages]
     shl rax,12
     add rax,[eh_raw_host]
@@ -277,17 +279,42 @@ eh_pool_alloc:
     cmp rax,rcx
     jbe .placed
     call eh_pool_free
-    mov rax,EH_GSP_VA - 1
-    mov [eh_raw_host],rax
-    mov edi,EH_ALLOC_MAX_ADDRESS
-    mov esi,EFI_BOOT_SERVICES_DATA
-    mov rdx,[eh_pool_pages]
-    lea rcx,[eh_raw_host]
-    boot_call BS_ALLOCATE_PAGES
+    mov rdi,[pci_io]
+    mov esi,ATTR_GET
+    xor edx,edx
+    lea rcx,[eh_attr]
+    mov rax,[rdi+PCI_IO_ATTRIBUTES]
+    call efi_call
+    test rax,rax
+    js .addr
+    test qword [eh_attr],ATTR_DUAL_ADDRESS_CYCLE
+    jz .addr
+    mov rdi,[pci_io]
+    mov esi,ATTR_DISABLE
+    mov edx,ATTR_DUAL_ADDRESS_CYCLE
+    xor ecx,ecx
+    mov rax,[rdi+PCI_IO_ATTRIBUTES]
+    call efi_call
+    test rax,rax
+    js .addr
+    mov byte [eh_dac],1
+    mov rdi,[pci_io]
+    mov esi,ALLOCATE_ANY_PAGES
+    mov edx,EFI_BOOT_SERVICES_DATA
+    mov rcx,[eh_pool_pages]
+    lea r8,[eh_raw_host]
+    mov r9d,ATTR_MEMORY_CACHED
+    mov rax,[rdi+PCI_IO_ALLOCATE_BUFFER]
+    call efi_call
     test rax,rax
     js .alloc_fail
     mov byte [eh_up],1
-    mov byte [eh_low],1
+    mov rax,[eh_pool_pages]
+    shl rax,12
+    add rax,[eh_raw_host]
+    mov rcx,EH_GSP_VA
+    cmp rax,rcx
+    ja .high_fail
 .placed:
     mov rax,[eh_pool_pages]
     shl rax,12
@@ -323,18 +350,32 @@ eh_pool_alloc:
     xor eax,eax
     rep stosq
     mov eax,1
-    ret
+    jmp .out
 .alloc_fail:
     mov byte [eh_why],1
     xor eax,eax
-    ret
+    jmp .out
 .map_fail:
     mov byte [eh_why],2
     xor eax,eax
-    ret
+    jmp .out
+.high_fail:
+    call eh_pool_free                   ; second AllocateBuffer was still high
 .addr:
     mov byte [eh_why],3
     xor eax,eax
+.out:
+    cmp byte [eh_dac],0
+    je .ret
+    push rax
+    mov rdi,[pci_io]
+    mov esi,ATTR_ENABLE
+    mov edx,ATTR_DUAL_ADDRESS_CYCLE
+    xor ecx,ecx
+    mov rax,[rdi+PCI_IO_ATTRIBUTES]
+    call efi_call
+    pop rax
+.ret:
     ret
 
 ; eh_pool_free: after the client free (the GPU can no longer reach it).
@@ -348,19 +389,11 @@ eh_pool_free:
     mov rax,[rdi+PCI_IO_UNMAP]
     call efi_call
 .free:
-    cmp byte [eh_low],0
-    jne .pages
     mov rdi,[pci_io]
     mov rsi,[eh_pool_pages]
     mov rdx,[eh_raw_host]
     mov rax,[rdi+PCI_IO_FREE_BUFFER]
     call efi_call
-    jmp .freed
-.pages:
-    mov rdi,[eh_raw_host]
-    mov rsi,[eh_pool_pages]
-    boot_call BS_FREE_PAGES
-.freed:
     mov byte [eh_up],0
 .out:
     ret
@@ -1208,7 +1241,8 @@ eh_wd_code: resd 1
 eh_slot_off: resd 1
 eh_why: resb 1
 eh_up: resb 1
-eh_low: resb 1                          ; pool from AllocatePages, not AllocateBuffer
+eh_dac: resb 1                          ; DUAL_ADDRESS_CYCLE cleared, restore it
+eh_attr: resq 1
 eh_inval: resb 2
 alignb 16
 eh_pd1_buf: resb 4096

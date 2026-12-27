@@ -677,12 +677,19 @@ find_edu:
     mov rdi,[pci_io]
     mov rax,[rdi+PCI_IO_MAP]
     mov [sim_map_fn],rax
+    mov rax,[rdi+PCI_IO_ALLOCATE_BUFFER]
+    mov [sim_alloc_fn],rax
+    mov rax,[rdi+PCI_IO_ATTRIBUTES]
+    mov [sim_attr_fn],rax
     mov rax,SIM_HIGH
     mov [sim_high_top],rax
+    mov byte [sim_dac_on],1
     lea rax,[sim_high_map]
     mov [rdi+PCI_IO_MAP],rax
     lea rax,[sim_high_alloc]
     mov [rdi+PCI_IO_ALLOCATE_BUFFER],rax
+    lea rax,[sim_high_attr]
+    mov [rdi+PCI_IO_ATTRIBUTES],rax
 %endif
     mov eax,1
     pop rbx
@@ -695,9 +702,13 @@ find_edu:
 
 %ifdef SIM_HIGH
 ; Firmware that lets the device's DMA go above 4 GB (OVMF's root bridge does
-; not): AllocateBuffer hands out RAM down from SIM_HIGH, Map keeps it identity.
-; MS ABI, called through the edu device's PciIo.
+; not): AllocateBuffer hands out RAM down from SIM_HIGH while DUAL_ADDRESS_CYCLE
+; is set, Map keeps it identity. With the attribute cleared, AllocateBuffer
+; goes to the real firmware (which then allocates below 4 GB). MS ABI, called
+; through the edu device's PciIo.
 sim_high_alloc:
+    cmp byte [sim_dac_on],0
+    je .real
     mov rax,[rsp+0x28]                  ; HostAddress
     mov edx,r8d                         ; MemoryType
     mov r8,r9                           ; Pages
@@ -710,6 +721,44 @@ sim_high_alloc:
     mov ecx,2                           ; AllocateAddress
     mov rax,[bs]
     jmp [rax+BS_ALLOCATE_PAGES]
+.real:
+    jmp [sim_alloc_fn]
+; Attributes wrapper: model DUAL_ADDRESS_CYCLE support. OVMF's root bridge
+; does not advertise it, so Get/Enable/Disable for that bit are answered here;
+; everything else is forwarded to firmware. MS ABI: rcx = This,
+; rdx = Operation, r8 = Attributes, r9 = Result.
+sim_high_attr:
+    cmp edx,ATTR_GET
+    je .get
+    test r8d,ATTR_DUAL_ADDRESS_CYCLE
+    jz .fwd
+    cmp edx,ATTR_DISABLE
+    jne .en
+    mov byte [sim_dac_on],0
+    xor eax,eax                         ; EFI_SUCCESS
+    ret
+.en:
+    cmp edx,ATTR_ENABLE
+    jne .fwd
+    mov byte [sim_dac_on],1
+    xor eax,eax
+    ret
+.get:
+    push rbx
+    mov rbx,r9                          ; Result survives the firmware call
+    sub rsp,0x20                        ; shadow space, 16-byte alignment
+    call [sim_attr_fn]
+    add rsp,0x20
+    test rax,rax
+    js .get_out
+    cmp byte [sim_dac_on],0
+    je .get_out
+    or qword [rbx],ATTR_DUAL_ADDRESS_CYCLE
+.get_out:
+    pop rbx
+    ret
+.fwd:
+    jmp [sim_attr_fn]
 sim_high_map:
     mov rax,0x100000000
     cmp r8,rax
@@ -834,7 +883,10 @@ pci_io: resq 1
 handle_count: resq 1
 %ifdef SIM_HIGH
 sim_map_fn: resq 1
+sim_alloc_fn: resq 1
+sim_attr_fn: resq 1
 sim_high_top: resq 1
+sim_dac_on: resb 1
 %endif
 handles: resq 1
 cfg_id: resd 1

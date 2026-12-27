@@ -294,7 +294,7 @@ build/bmb-media-sim/stamp: tests/bmb_blobs.py
 build/bmb-fw-sim/bmb-pins.inc: build/bmb-media-sim/stamp
 	@:
 
-# BM-B M1 UEFI app, one image per step: make bmb BMB_STEP=<2|3|4|6|7|8> [BMB_FW=610|620|570].
+# BM-B M1 UEFI app, one image per step: make bmb BMB_STEP=<2|3|4|6|7|8> [BMB_FW=610|620|570] (570: S2-S4 only).
 BMB_STEP ?= 2
 BMB_DEFS ?=
 BMB_TAG ?=
@@ -373,6 +373,14 @@ bmb-sim-620: build/bmb-media-sim-620/stamp build/bmb-fw-sim-620/bmb-pins.inc
 
 bmb-blobs-test:
 	python3 tests/test_bmb_blobs.py "$(BMB_OGKM)" $(BMB_OGKM620) $(BMB_OGKM570)
+
+# 620 msgq v2 transport: r610_rpc.asm built with QV2=1 and stubbed queue regs.
+build/rpc620.so: tests/rpc620.asm drivers/nvidia_ga10x/r610_rpc.asm drivers/nvidia_ga10x/r610_structs.inc | build
+	nasm -Wall -Werror -w-reloc-rel-dword -I. -f elf64 $< -o build/rpc620.o
+	ld -shared -Bsymbolic -z noexecstack -o $@ build/rpc620.o
+
+test-rpc620: build/rpc620.so
+	python3 tests/test_rpc620.py
 
 build/%.o: $(DRV_DIR)/%.asm $(DRV_DIR)/r610_structs.inc build/.gsp-chip-$(GSP_CHIP) | build
 	nasm -Wall -Werror $(TARGET_DEFINES) -f elf64 $< -o $@

@@ -295,7 +295,7 @@ api rpc_validate
     sub eax,24
     cmp eax,32
     jb .bad
-    cmp eax,65480
+    cmp eax,65512                   ; max RPC length: 32 + 65480 body bytes
     ja .bad
     cmp eax,[rdi+16]                ; nvdmPayloadSize == mctpPayloadSize - 24
     jne .bad
@@ -309,7 +309,7 @@ api rpc_validate
     jne .bad
     cmp [rdi+48],r8d                ; sequence
     jne .bad
-    add eax,63
+    add eax,24+7                    ; padded wire = align8(24-byte element + RPC length)
     and eax,-8
     cmp rsi,rax
     jb .bad
@@ -468,13 +468,14 @@ api queue_push
     mov ecx,512
     rep stosq
     pop rdi
-    mov rcx,4096
-    cmp rcx,r13
-    cmova rcx,r13
+    mov rax,4096
+    cmp rax,r13
+    cmova rax,r13                   ; bytes copied into this slot (rep clobbers rcx)
     mov rsi,r12
+    mov rcx,rax
     rep movsb
-    add r12,rcx
-    sub r13,rcx
+    add r12,rax
+    sub r13,rax
     inc ebp
     cmp ebp,63
     jb .no_wrap

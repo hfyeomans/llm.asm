@@ -765,13 +765,14 @@ sim620_push_stat:
     mov ecx,512
     rep stosq
     pop rdi
-    mov rcx,4096
-    cmp rcx,r12
-    cmova rcx,r12
+    mov rax,4096
+    cmp rax,r12
+    cmova rax,r12                   ; bytes copied into this slot (rep clobbers rcx)
     mov rsi,r14
+    mov rcx,rax
     rep movsb
-    add r14,rcx
-    sub r12,rcx
+    add r14,rax
+    sub r12,rax
     inc dword [sim_gsp_stat]
     dec ebx
     jnz .slot
@@ -916,6 +917,8 @@ sim620_process:
     test eax,eax
     jz .bad
     mov ebx,eax                         ; nElems
+    cmp ebx,16                          ; sim_wire holds 16 slots
+    ja .bad
     mov r12d,[sim_gsp_cmd]
     lea r14,[sim_wire]
     mov r15d,ebx
@@ -929,7 +932,8 @@ sim620_process:
     lea rsi,[r13+rax]
     mov rdi,r14
     mov ecx,512
-    rep movsq                           ; rdi = r14 advances 4 KiB per slot
+    rep movsq
+    mov r14,rdi                         ; next slot lands 4 KiB further in sim_wire
     inc r12d
     dec r15d
     jnz .copy
