@@ -129,11 +129,13 @@ faults = {
     20: ("X0", "X0: sysmem flush write refused by the allow-list; no FSP write made."),
 }
 # Flush page (13-bmb-gsp-log-decode change 1): B0 value, HI then LO before the first FSP write, read-back.
+BUF_COUNT = 12 if fw == "620" else 11      # 620 adds D12 (bindata radix3 + UCODES)
 FLUSH_OK = ["FLUSH B0 lo 00000000 hi 00000000",
             "B4 sysmem flush page: HI 0x8A1D5C then LO 0x8A1D58 = D11 device address",
             "FLUSH ok: read-back equals the D11 device address.",
             "SIM: flush page programmed HI then LO with the D11 device address before the first FSP write.",
-            "8A1D58=D11lo 8A1D5C=D11hi", "IOMMU: device address == host address for all 11 buffers."]
+            "8A1D58=D11lo 8A1D5C=D11hi",
+            f"IOMMU: device address == host address for all {BUF_COUNT} buffers."]
 NO_FSP = ["B4 COT to FSP", "COT sent", "SIM: FSP took", "SIM: flush page"]
 # Fault 17 full log dump (13-bmb-gsp-log-decode change 2): every page, in order, one record per line.
 DUMP_HEAD = ["LIBOS put: INIT=C8 INTR=0 RM=16 MNOC=0 DBG=0 ROOT=0 RMON=0 KRNL=26"]
@@ -510,7 +512,9 @@ if fw == "620":
     B10_OK_620 = ["B10 unload", "MAILBOX0 80000000 suspended", "RISC-V CPUCTL 00000010 halted",
                   "B10 ok: GSP_SUSPEND sent, GSP suspended, RISC-V halted.", "B11 post-unload reads"]
     extra["s2-96g"] = (["gspFwHeap 0B900000"], [])
-    extra["s6"] = (FLUSH_OK + ["B0 ok", "B6 ok",
+    extra["s2"] = (["D12 UCODES pages 00205"], [])
+    extra["s6"] = (FLUSH_OK + ["B0 ok", "B6 ok", "D12 UCODES pages 00205",
+            "SIM: bindata radix3 maps UCODES (NVUCODES).",
             "event 101C len 00000021 result 00000000 lockdown 01",
             "event 101C len 00000021 result 00000000 lockdown 00",
             "event 100C len 00000038 result 00000000 eng 00000000 size 00000010",

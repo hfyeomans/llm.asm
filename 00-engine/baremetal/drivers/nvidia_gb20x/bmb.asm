@@ -259,7 +259,12 @@
 %define D9 8
 %define D10 9
 %define D11 10                          ; sysmem flush page
+%if BMB_FW == 620
+%define D12 11                          ; bindata: radix3 + UCODES pages
+%define NBUF 12
+%else
 %define NBUF 11
+%endif
 
 ; Allow-list entry: dd offset, dd value, dd flags.
 %define ALLOW_ENTRY 12
@@ -959,6 +964,10 @@ b1_load:
     call alloc_all
     test eax,eax
     jz .fail
+%if BMB_FW == 620
+    mov edi,D12                         ; zero the UCODES tail padding
+    call zero_buf
+%endif
     call open_volume
     test eax,eax
     jz .fail
@@ -978,6 +987,11 @@ b1_load:
     mov [dest+40],rax
     lea rax,[rm_desc]
     mov [dest+48],rax
+%if BMB_FW == 620
+    mov rax,[buf_host+8*D12]
+    add rax,BINDATA_DATA_OFF
+    mov [dest+56],rax                   ; UCODES.BIN after the radix3 pages
+%endif
     xor r12d,r12d
 .file:
     lea rax,[image]
@@ -1444,6 +1458,11 @@ b2_build:
     call build_radix3
     test eax,eax
     jz .fail_radix
+%if BMB_FW == 620
+    call build_bindata_radix3
+    test eax,eax
+    jz .fail_radix
+%endif
     call build_libos
     call build_rmargs
     call build_queues
@@ -3769,10 +3788,16 @@ buf_pages_tab:
     dq 1                                ; D9 RMARGS
     dq QUEUE_PAGES                      ; D10 queues (PT + CMDQ + STATQ)
     dq 1                                ; D11 sysmem flush page
+%if BMB_FW == 620
+    dq BINDATA_PAGES                    ; D12 bindata (radix3 + UCODES)
+%endif
 buf_names:
     db ' FMC   ',0,' PARAMS',0,' WPRMET',0,' GSPELF',0,' RADIX3',0
     db ' SIGN  ',0,' RMBOOT',0,' LIBOS ',0,' RMARGS',0,' QUEUES',0
     db ' FLUSH ',0
+%if BMB_FW == 620
+    db ' UCODES',0
+%endif
 
 ; LIBOS3 logs (REPO M1b sizes): dw first page in D8, dw pages, tag (8 bytes).
 libos_logs:
@@ -3939,7 +3964,11 @@ k_d: db 'D',0
 k_pages: db ' pages ',0
 k_host: db ' host ',0
 k_dev: db ' dev ',0
+%if BMB_FW == 620
+k_iommu_same: db 'IOMMU: device address == host address for all 12 buffers.',10,0
+%else
 k_iommu_same: db 'IOMMU: device address == host address for all 11 buffers.',10,0
+%endif
 k_iommu_diff: db 'IOMMU: device address != host address (translated) for buffers: ',0
 k_e_radix: db 'X0: radix3 build failed.',10,0
 k_e_prefill: db 'X0: CMDQ pre-fill failed.',10,0

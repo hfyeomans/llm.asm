@@ -812,10 +812,65 @@ sim620_post_init:
     pop rbx
     ret
 
+; sim620_check_bindata: GSP-RM on 620 maps its external bindata through
+; GSP_ARGUMENTS_CACHED.bindataArgs (radix3 root + size). Require the radix3
+; chain over D12 and the NVUCODES archive magic; a missing or wrong bindata
+; stalls GSP_INIT (B8 timeout). eax = 1 ok.
+sim620_check_bindata:
+    push rbx
+    mov rbx,[buf_host+8*D9]
+    mov rax,[rbx+152]
+    cmp rax,[buf_dev+8*D12]
+    jne .bad
+    mov rax,[rbx+160]
+    cmp rax,UCODES_BYTES
+    jne .bad
+    mov rbx,[buf_host+8*D12]
+    mov rdx,[buf_dev+8*D12]
+    mov rax,[rbx]
+    lea rcx,[rdx+4096]
+    cmp rax,rcx
+    jne .bad
+    mov rax,[rbx+4096]
+    lea rcx,[rdx+BINDATA_LEAF_OFF]
+    cmp rax,rcx
+    jne .bad
+    mov rax,[rbx+4096+(BINDATA_LEAF-1)*8]
+    lea rcx,[rdx+BINDATA_LEAF_OFF+(BINDATA_LEAF-1)*4096]
+    cmp rax,rcx
+    jne .bad
+    mov rax,[rbx+BINDATA_LEAF_OFF]
+    lea rcx,[rdx+BINDATA_DATA_OFF]
+    cmp rax,rcx
+    jne .bad
+    mov rax,[rbx+BINDATA_LEAF_OFF+(UCODES_FRAMES-1)*8]
+    lea rcx,[rdx+BINDATA_DATA_OFF+(UCODES_FRAMES-1)*4096]
+    cmp rax,rcx
+    jne .bad
+    mov rax,[rbx+BINDATA_DATA_OFF]
+    mov rcx,0x5345444f4355564e       ; "NVUCODES"
+    cmp rax,rcx
+    jne .bad
+    mov eax,1
+    pop rbx
+    ret
+.bad:
+    xor eax,eax
+    pop rbx
+    ret
+
 ; sim620_gsp_init: GSP-RM boot handshake: events then the GMCAPI GSP_INIT
 ; response (0, or 0x40 for fault 17 after the init-fail state).
 sim620_gsp_init:
     push rbx
+    call sim620_check_bindata
+    test eax,eax
+    jz .bad_bindata
+%ifndef BMB_LOG
+%ifndef BMB_PROBE
+    say k_sim_bindata_ok
+%endif
+%endif
     mov rax,[sim_wire+32]               ; GMCAPI sequence to echo
     mov [sim_gmc_seq],rax
     say k_sim_gmc_init
@@ -865,6 +920,9 @@ sim620_gsp_init:
 .out:
     pop rbx
     ret
+.bad_bindata:
+    say k_sim_bindata_bad
+    jmp .out
 
 ; sim620_suspend: GMCAPI GSP_SUSPEND (fire and forget): GSP suspends and the
 ; RISC-V core halts, the same state the 610 unload reply path sets.
@@ -2244,8 +2302,14 @@ dump_all:
     xor ebx,ebx
 .dev:
     lea rdi,[dump_dname]
-    lea eax,[rbx+'0']
+    mov eax,ebx
+    xor edx,edx
+    mov ecx,10
+    div ecx
+    add al,'0'
+    add dl,'0'
     mov [rdi+1],al
+    mov [rdi+2],dl
     lea rax,[buf_dev]
     mov rax,[rax+rbx*8]
     call dump_val
@@ -2334,6 +2398,32 @@ dump_all:
     lea rdi,[dn_leafn]
     mov edx,8
     call dump_bytes
+%if BMB_FW == 620
+    mov rsi,[buf_host+8*D12]
+    lea rdi,[dn_broot]
+    mov edx,16
+    call dump_bytes
+    mov rsi,[buf_host+8*D12]
+    add rsi,4096
+    lea rdi,[dn_bmid]
+    mov edx,BINDATA_LEAF*8
+    call dump_bytes
+    mov rsi,[buf_host+8*D12]
+    add rsi,BINDATA_LEAF_OFF
+    lea rdi,[dn_bleaf0]
+    mov edx,16
+    call dump_bytes
+    mov rsi,[buf_host+8*D12]
+    add rsi,BINDATA_LEAF_OFF+(UCODES_FRAMES-1)*8
+    lea rdi,[dn_bleafn]
+    mov edx,8
+    call dump_bytes
+    mov rsi,[buf_host+8*D12]
+    add rsi,BINDATA_DATA_OFF
+    lea rdi,[dn_bdata]
+    mov edx,16
+    call dump_bytes
+%endif
     mov rsi,[buf_host+8*D6]
     lea rdi,[dn_sig]
     mov edx,32

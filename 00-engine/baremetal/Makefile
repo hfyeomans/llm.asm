@@ -384,7 +384,7 @@ BMB_OGKM620 ?= $(if $(filter 620,$(BMB_FW)),$(BMB_OGKM))
 BMB_OGKM570 ?= $(if $(filter 570,$(BMB_FW)),$(BMB_OGKM))
 
 bmb-blobs-test:
-	python3 tests/test_bmb_blobs.py "$(NVIDIA)" $(if $(BMB_OGKM620),--ogkm620 "$(BMB_OGKM620)") $(if $(BMB_OGKM570),--ogkm570 "$(BMB_OGKM570)")
+	python3 tests/test_bmb_blobs.py "$(NVIDIA)" $(if $(BMB_OGKM620),--ogkm620 "$(BMB_OGKM620)") $(if $(BMB_OGKM570),--ogkm570 "$(BMB_OGKM570)") $(if $(filter 620,$(BMB_FW)),--ucodes "$(dir $(BMB_GSP))ucodes_ga10x.bin")
 
 test-bmb-audit:
 	python3 tests/test_bmb_audit_attr.py
