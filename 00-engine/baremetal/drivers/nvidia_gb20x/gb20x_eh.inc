@@ -11,6 +11,8 @@
 ;         4 KB page mapped at GPU VA == device address == host address (the
 ;         CPU pointer the engine holds is the GPU VA, as nvrm.asm's UVM
 ;         mapping gives it). Its first EH_TBL bytes hold our page tables.
+;         It must end below 4 GB: higher identity VAs hit GSP's range, the
+;         arena, EH_VRAM_VA or, on hosts with RAM past 256 GB, PD2[0]'s end.
 ;   VRAM  the largest unprotected static-info FB region from max(base, 64 MB)
 ;         (ga10x_m2.inc:818-866; tinygrad nvdev.py:141 does the same on
 ;         GB20x), 2 MB PTEs in PD0's low qword (gh100/dev_mmu.h:130-150,
@@ -61,6 +63,9 @@
 %define EH_SLOT 0x1000
 %define EH_SLOTS 32
 %define EH_SLOT_DW ((EH_SLOT / 4) - 6 - 5)
+%ifndef ATTR_DUAL_ADDRESS_CYCLE
+%define ATTR_DUAL_ADDRESS_CYCLE 0x8000  ; EFI_PCI_IO_ATTRIBUTE_DUAL_ADDRESS_CYCLE
+%endif
 %ifndef EH_WATCHDOG
 %define EH_WATCHDOG watchdog          ; (edi = code), as bmb.asm's
 %endif
@@ -244,11 +249,18 @@ eh_tsc_rate:
 
 ; eh_pool_alloc: PciIo AllocateBuffer + Map as m2_arena, 2 MB aligned;
 ; device address must equal the host address (identity GPU VA) and end below
-; GSP's VA window.
+; GSP's VA window. AllocateBuffer takes no address limit, and firmware may
+; place it above 4 GB once a driver (e.g. the GOP) has enabled
+; DUAL_ADDRESS_CYCLE. Then the buffer goes back and DUAL_ADDRESS_CYCLE is
+; cleared through PciIo->Attributes: AllocateBuffer memory is the only memory
+; UEFI 14.4.13 allows Map(BusMasterCommonBuffer) on, and with the attribute
+; clear its Map device address must fall in the 32-bit space. The attribute
+; is restored after the Map. Map's device == host check covers the result.
 eh_pool_alloc:
     mov rax,EH_POOL + 0x200000
     shr rax,12
     mov [eh_pool_pages],rax
+    mov byte [eh_dac],0
     mov rdi,[pci_io]
     mov esi,ALLOCATE_ANY_PAGES
     mov edx,EFI_BOOT_SERVICES_DATA
@@ -260,6 +272,50 @@ eh_pool_alloc:
     test rax,rax
     js .alloc_fail
     mov byte [eh_up],1
+    mov rax,[eh_pool_pages]
+    shl rax,12
+    add rax,[eh_raw_host]
+    mov rcx,EH_GSP_VA
+    cmp rax,rcx
+    jbe .placed
+    call eh_pool_free
+    mov rdi,[pci_io]
+    mov esi,ATTR_GET
+    xor edx,edx
+    lea rcx,[eh_attr]
+    mov rax,[rdi+PCI_IO_ATTRIBUTES]
+    call efi_call
+    test rax,rax
+    js .addr
+    test qword [eh_attr],ATTR_DUAL_ADDRESS_CYCLE
+    jz .addr
+    mov rdi,[pci_io]
+    mov esi,ATTR_DISABLE
+    mov edx,ATTR_DUAL_ADDRESS_CYCLE
+    xor ecx,ecx
+    mov rax,[rdi+PCI_IO_ATTRIBUTES]
+    call efi_call
+    test rax,rax
+    js .addr
+    mov byte [eh_dac],1
+    mov rdi,[pci_io]
+    mov esi,ALLOCATE_ANY_PAGES
+    mov edx,EFI_BOOT_SERVICES_DATA
+    mov rcx,[eh_pool_pages]
+    lea r8,[eh_raw_host]
+    mov r9d,ATTR_MEMORY_CACHED
+    mov rax,[rdi+PCI_IO_ALLOCATE_BUFFER]
+    call efi_call
+    test rax,rax
+    js .alloc_fail
+    mov byte [eh_up],1
+    mov rax,[eh_pool_pages]
+    shl rax,12
+    add rax,[eh_raw_host]
+    mov rcx,EH_GSP_VA
+    cmp rax,rcx
+    ja .high_fail
+.placed:
     mov rax,[eh_pool_pages]
     shl rax,12
     mov [eh_map_bytes],rax
@@ -294,18 +350,32 @@ eh_pool_alloc:
     xor eax,eax
     rep stosq
     mov eax,1
-    ret
+    jmp .out
 .alloc_fail:
     mov byte [eh_why],1
     xor eax,eax
-    ret
+    jmp .out
 .map_fail:
     mov byte [eh_why],2
     xor eax,eax
-    ret
+    jmp .out
+.high_fail:
+    call eh_pool_free                   ; second AllocateBuffer was still high
 .addr:
     mov byte [eh_why],3
     xor eax,eax
+.out:
+    cmp byte [eh_dac],0
+    je .ret
+    push rax
+    mov rdi,[pci_io]
+    mov esi,ATTR_ENABLE
+    mov edx,ATTR_DUAL_ADDRESS_CYCLE
+    xor ecx,ecx
+    mov rax,[rdi+PCI_IO_ATTRIBUTES]
+    call efi_call
+    pop rax
+.ret:
     ret
 
 ; eh_pool_free: after the client free (the GPU can no longer reach it).
@@ -1171,6 +1241,8 @@ eh_wd_code: resd 1
 eh_slot_off: resd 1
 eh_why: resb 1
 eh_up: resb 1
+eh_dac: resb 1                          ; DUAL_ADDRESS_CYCLE cleared, restore it
+eh_attr: resq 1
 eh_inval: resb 2
 alignb 16
 eh_pd1_buf: resb 4096

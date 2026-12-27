@@ -6,6 +6,13 @@ sim_qhead: resd 1
 sim_qtail: resd 1
 sim_mhead: resd 1
 sim_mtail: resd 1
+sim_ghead: resd 1                       ; 620 msgq v2 CMDQ write pointer (CPU)
+sim_gtail: resd 1                       ; 620 CMDQ read pointer (GSP)
+sim_gmhead: resd 1                      ; 620 STATQ write pointer (GSP)
+sim_gmtail: resd 1                      ; 620 STATQ read pointer (CPU)
+sim_gsp_cmd: resd 1                     ; 620 GSP: next CMDQ slot to read
+sim_gsp_stat: resd 1                    ; 620 GSP: next STATQ slot to write
+sim_gsp_booted: resb 1                  ; 620 STATQ header written
 sim_fmcerr: resd 1
 sim_mb0: resd 1
 sim_cpuctl: resd 1
@@ -16,6 +23,7 @@ sim_falcon_os: resd 1
 sim_doorbells: resd 1
 sim_tx_seq: resd 1
 sim_rpc_seq: resd 1
+sim_gmc_seq: resq 1                     ; 620 GMCAPI GSP_INIT sequence echoed
 sim_unknown: resd 1
 sim_res: resd 1
 sim_flush_lo: resd 1

@@ -294,7 +294,7 @@ build/bmb-media-sim/stamp: tests/bmb_blobs.py
 build/bmb-fw-sim/bmb-pins.inc: build/bmb-media-sim/stamp
 	@:
 
-# BM-B M1 UEFI app, one image per step: make bmb BMB_STEP=<2|3|4|6|7|8> [BMB_FW=570].
+# BM-B M1 UEFI app, one image per step: make bmb BMB_STEP=<2|3|4|6|7|8> [BMB_FW=610|620|570] (570: S2-S4 only).
 BMB_STEP ?= 2
 BMB_DEFS ?=
 BMB_TAG ?=
@@ -353,14 +353,34 @@ bmb-audit-all:
 # Run M1 QEMU/OVMF simulation suite (normal boot, IOMMU, RM allocs, timeout & fault unloads; zero proprietary blobs)
 BMB_SIM_JOBS ?= 4
 bmb-sim-m1: build/bmb-media-sim/stamp build/bmb-fw-sim/bmb-pins.inc
-	python3 tests/bmb_sim_suite.py --fw 610 --synth --jobs $(BMB_SIM_JOBS) --only nogpu-iso s2 s3 iommu-s3 s4 s6 s7 fault-8 fault-10 s8 s8-fault-24 s8-fault-25 s8-fault-26
+	python3 tests/bmb_sim_suite.py --fw 610 --synth --jobs $(BMB_SIM_JOBS) --only nogpu-iso s2 s2-96g s3 iommu-s3 s4 s6 s7 fault-8 fault-10 s8 s8-fault-24 s8-fault-25 s8-fault-26
 
 # Run M2 QEMU/OVMF simulation suite (S9 channels/hello/DMA + fault/unload paths; zero proprietary blobs)
 bmb-sim-m2: build/bmb-media-sim/stamp build/bmb-fw-sim/bmb-pins.inc
 	python3 tests/bmb_sim_suite.py --fw 610 --synth --jobs $(BMB_SIM_JOBS) --only s9 s9-fault-26 s9-fault-27 s9-fault-28 s9-fault-30
 
+# 620 (Quorra 620.70.10): synthetic media/pins and the msgq v2 + GMCAPI sim suite
+build/bmb-media-sim-620/stamp: tests/bmb_blobs.py
+	rm -rf build/bmb-media-sim-620
+	python3 $< synth build/bmb-media-sim-620 build/bmb-fw-sim-620/bmb-pins.inc 620
+	touch $@
+
+build/bmb-fw-sim-620/bmb-pins.inc: build/bmb-media-sim-620/stamp
+	@:
+
+bmb-sim-620: build/bmb-media-sim-620/stamp build/bmb-fw-sim-620/bmb-pins.inc
+	python3 tests/bmb_sim_suite.py --fw 620 --synth --jobs $(BMB_SIM_JOBS) --only nogpu-iso nogpu-img s2 s2-96g s3 iommu-s3 s4 s6 s7 s8 s9
+
 bmb-blobs-test:
 	python3 tests/test_bmb_blobs.py "$(BMB_OGKM)" $(BMB_OGKM620) $(BMB_OGKM570)
+
+# 620 msgq v2 transport: r610_rpc.asm built with QV2=1 and stubbed queue regs.
+build/rpc620.so: tests/rpc620.asm drivers/nvidia_ga10x/r610_rpc.asm drivers/nvidia_ga10x/r610_structs.inc | build
+	nasm -Wall -Werror -w-reloc-rel-dword -I. -f elf64 $< -o build/rpc620.o
+	ld -shared -Bsymbolic -z noexecstack -o $@ build/rpc620.o
+
+test-rpc620: build/rpc620.so
+	python3 tests/test_rpc620.py
 
 build/%.o: $(DRV_DIR)/%.asm $(DRV_DIR)/r610_structs.inc build/.gsp-chip-$(GSP_CHIP) | build
 	nasm -Wall -Werror $(TARGET_DEFINES) -f elf64 $< -o $@
@@ -499,14 +519,25 @@ ehsim-test: build/ehsim/boot.iso
 	python3 tests/bmb_qemu.py $< build/ehsim/qemu.log --edu --timeout 120
 	grep -q 'EHSIM PASS 9/9' build/ehsim/qemu.log
 	grep -q 'sim errors: 00' build/ehsim/qemu.log
+	$(MAKE) build/ehsim-32g/boot.iso build/ehsim-96g/boot.iso
+	python3 tests/bmb_qemu.py build/ehsim-32g/boot.iso build/ehsim-32g/qemu.log --edu --mem 64G --timeout 240
+	python3 tests/bmb_qemu.py build/ehsim-96g/boot.iso build/ehsim-96g/qemu.log --edu --mem 256G --timeout 240
+	@set -e; for card in 32g 96g; do \
+		grep -q 'EHSIM PASS 9/9' build/ehsim-$$card/qemu.log; \
+		grep -q 'sim errors: 00' build/ehsim-$$card/qemu.log; \
+	done
 	@set -e; for feature in avx2 fma; do \
 		python3 tests/bmb_qemu.py $< build/ehsim/no-$$feature.log --edu --cpu max,-$$feature --timeout 60; \
 		grep -q 'EHSIM: unsupported engine CPU' build/ehsim/no-$$feature.log; \
 	done
 
-build/ehsim/BOOTX64.EFI: tests/eh_sim.asm tests/eh_simgpu.inc efi_header.inc drivers/nvidia_gb20x/gb20x_eh.inc drivers/nvidia_ga10x/r610_rpc.asm
+# 32g: RTX 5090 usable FB (bmb_sim_data.inc region 0). 96g: 97887 MiB RTX PRO 6000
+# with AllocateBuffer from the top of RAM; run with --mem 256G, RAM ends at 258 GB.
+build/ehsim-32g/BOOTX64.EFI: EHSIM_DEFS := -DSIM_FB=0x7c0000000
+build/ehsim-96g/BOOTX64.EFI: EHSIM_DEFS := -DSIM_FB=0x17e5f00000 -DSIM_HIGH=0x4080000000
+build/ehsim/BOOTX64.EFI build/ehsim-32g/BOOTX64.EFI build/ehsim-96g/BOOTX64.EFI: tests/eh_sim.asm tests/eh_simgpu.inc efi_header.inc drivers/nvidia_gb20x/gb20x_eh.inc drivers/nvidia_ga10x/r610_rpc.asm
 	mkdir -p $(@D)
-	nasm -Werror -f bin $< -o $@
+	nasm -Werror $(EHSIM_DEFS) -f bin $< -o $@
 
 # M3 engine blob (m3/): unmodified dense engine (SASS_SM120) linked
 # position-independent with m3/bm_dense_main.asm on the GB20x engine HAL.

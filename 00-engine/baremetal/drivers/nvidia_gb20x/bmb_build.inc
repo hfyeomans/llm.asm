@@ -117,8 +117,10 @@ build_libos:
     pop rbx
     ret
 
-; D9: GSP_ARGUMENTS_CACHED. Queue region = D10 (129 pages, CMDQ +0x1000,
-; STATQ +0x41000), bDmemStack = 1; 610 adds the RM state monitor page.
+; D9: GSP_ARGUMENTS_CACHED. Queue region = D10 (QUEUE_PAGES pages, CMDQ
+; +0x1000, STATQ +0x41000). 610 uses the v1 layout; 620 uses the v2 layout
+; (magic, size, flags STACK_IN_DMEM, queue parameters including the 24-byte
+; element header). 610/620 add the RM state monitor page.
 build_rmargs:
     mov edi,D9
     call zero_buf
@@ -133,11 +135,34 @@ build_rmargs:
     add rax,D8_RMMON*4096
     mov [rdi+120],rax                   ; rmStateMonitorBufferArgs.pa
     mov qword [rdi+128],4096            ; rmStateMonitorBufferArgs.size
+%elif BMB_FW == 620
+    mov rdi,[buf_host+8*D9]
+    mov dword [rdi+0],0x20505347        ; magic: GSP_ARGUMENTS_MAGIC_VALUE "GSP "
+    mov word [rdi+4],RMARGS_BYTES       ; size: sizeof(GSP_ARGUMENTS_CACHED) = 200
+    mov qword [rdi+8],2                 ; flags: GSP_ARGUMENTS_FLAG_STACK_IN_DMEM
+    ; messageQueueInitArguments (offset 16)
+    mov qword [rdi+16],0                ; flags: encryption off
+    mov rax,[buf_dev+8*D10]
+    mov [rdi+24],rax                    ; sharedMemPhysAddr
+    mov qword [rdi+32],0x1000           ; cmdQueueOffset
+    mov qword [rdi+40],0x41000          ; statQueueOffset
+    mov dword [rdi+48],24               ; queueElementHdrSize (no encryption)
+    mov dword [rdi+52],4096             ; queueElementSizeMin
+    mov dword [rdi+56],65536            ; queueElementSizeMax
+    mov dword [rdi+60],4                ; queueHeaderAlign
+    mov dword [rdi+64],12               ; queueElementAlign (RM_PAGE_SHIFT)
+    mov dword [rdi+68],QUEUE_PAGES      ; pageTableEntryCount (193)
+    ; srInitArguments @80, gpuInstance @100, profilerArgs @104, sysmemHeapArgs @120 zero
+    mov rax,[buf_dev+8*D8]
+    add rax,D8_RMMON*4096
+    mov [rdi+136],rax                   ; rmStateMonitorBufferArgs.pa
+    mov qword [rdi+144],4096            ; rmStateMonitorBufferArgs.size
+    ; bindataArgs @152, vbiosOverrideArgs @168, ctxswDumpArgs @184 zero
 %else
     mov rdi,[buf_host+8*D9]
     mov rax,[buf_dev+8*D10]
     mov [rdi],rax                       ; sharedMemPhysAddr
-    mov dword [rdi+8],129               ; pageTableEntryCount
+    mov dword [rdi+8],QUEUE_PAGES       ; pageTableEntryCount
     mov qword [rdi+16],0x1000           ; cmdQueueOffset
     mov qword [rdi+24],0x41000          ; statQueueOffset
     mov byte [rdi+48],1                 ; bDmemStack
@@ -194,15 +219,16 @@ build_sysinfo:
     ret
 %endif
 
-; D10: page table (one PTE per page, device addresses) and the CMDQ header;
-; with QUEUE_PREFILL, SET_SYSTEM_INFO (72) and SET_REGISTRY (73) are queued
-; before the COT. Returns eax = 1 ok.
+; D10: page table (one PTE per page, device addresses) and the CMDQ header.
+; 610 QUEUE_PREFILL: SET_SYSTEM_INFO (72) and SET_REGISTRY (73) are queued
+; before the COT. 620: the GMCAPI GSP_INIT request is built into slot 0 and
+; published by B8 after GSP links the STATQ. Returns eax = 1 ok.
 build_queues:
     mov edi,D10
     call zero_buf
     mov rdi,[buf_host+8*D10]
     mov rax,[buf_dev+8*D10]
-    mov ecx,129
+    mov ecx,QUEUE_PAGES
 .pte:
     stosq
     add rax,4096
@@ -213,7 +239,11 @@ build_queues:
     call queue_init
     mov dword [tx_seq],0
     mov dword [rpc_seq],0
-%if QUEUE_PREFILL
+    mov dword [gmc_seq],1
+%if BMB_FW == 620
+    call build_gsp_init
+    ret
+%elif QUEUE_PREFILL
     call build_sysinfo
     lea rsi,[sysinfo_buf]
     mov edx,SYSTEM_BYTES
@@ -263,6 +293,29 @@ queue_rpc:
     ret
 %endif
 
+; gsp_fw_heap_calc(edi = usable FB MiB) -> rax = gspFwHeapSize bytes.
+; OG610 gsp_fw_heap.h + kernel_gsp.c:6417-6470: OS carveout + RM base
+; + align_up(96 KiB * ceil(usable FB MiB / 1024), 1 MiB) + client alloc,
+; clamped to the non-VGPU GH100/GB202 maximum (280 MiB). 620 adds the 55 MiB
+; ucode reclaim and uses its own carveout/base/max (kernel_gsp.c:8640-8660).
+gsp_fw_heap_calc:
+    mov eax,edi
+    add eax,1023
+    shr eax,10                          ; GB = ceil(usable FB MiB / 1024)
+    mov ecx,eax
+    imul rcx,rcx,GSP_FW_HEAP_PER_GB
+    add rcx,0xfffff
+    and rcx,-0x100000                   ; align_up(96 KiB * GB, 1 MiB)
+    mov rax,GSP_FW_HEAP_OS
+    add rax,GSP_FW_HEAP_RM
+    add rax,GSP_FW_HEAP_CLIENT
+    add rax,GSP_FW_HEAP_UCODE_RECLAIM
+    add rax,rcx
+    mov rcx,GSP_FW_HEAP_MAX
+    cmp rax,rcx
+    cmova rax,rcx
+    ret
+
 ; D3: GspFwWprMeta, FMC-boot form: addresses and sizes only, FMC computes the
 ; layout (OG610 kernel_gsp_gh100.c:304-395).
 build_wpr_meta:
@@ -288,17 +341,32 @@ build_wpr_meta:
     mov [rdi+72],rax                    ; sysmemAddrOfSignature
     mov qword [rdi+80],SIG_BYTES        ; sizeOfSignature
     mov qword [rdi+104],NONWPR_HEAP     ; nonWprHeapSize
-    mov qword [rdi+128],GSP_FW_HEAP     ; gspFwHeapSize
+    mov rax,[gsp_fw_heap]
+    mov [rdi+128],rax                   ; gspFwHeapSize (gsp_fw_heap_calc at B0)
     mov qword [rdi+160],FRTS_BYTES      ; frtsSize
     mov qword [rdi+192],VGA_WORKSPACE   ; vgaWorkspaceSize
     mov dword [rdi+244],PMU_RESERVED    ; pmuReservedSize
     ret
 
-; D2: GSP_FMC_BOOT_PARAMS (88 B in 610, 80 B in 570; the 610 tail is zero).
+; D2: GSP_FMC_BOOT_PARAMS (88 B in 610, 80 B in 570, 256 B in 620 with the
+; magic/size header and the fields at the oracle offsets).
 build_fmc_params:
     mov edi,D2
     call zero_buf
     mov rdi,[buf_host+8*D2]
+%if BMB_FW == 620
+    mov dword [rdi+0],0x20434D46        ; magic: GSP_FMC_BOOT_PARAMS_MAGIC_VALUE "FMC "
+    mov word [rdi+4],FMC_PARAMS_BYTES   ; size: 256
+    mov dword [rdi+64],GSP_DMA_COHERENT ; bootGspRmParams.target
+    mov dword [rdi+68],WPR_BYTES        ; bootGspRmParams.gspRmDescSize
+    mov rax,[buf_dev+8*D3]
+    mov [rdi+72],rax                    ; bootGspRmParams.gspRmDescOffset
+    mov byte [rdi+92],1                 ; bootGspRmParams.bIsGspRmBoot
+    mov byte [rdi+95],1                 ; bScrubCbcSr: GB202 coldboot scrub
+    mov dword [rdi+128],GSP_DMA_COHERENT ; gspRmParams.target
+    mov rax,[buf_dev+8*D8]
+    mov [rdi+136],rax                   ; gspRmParams.bootArgsOffset
+%else
     mov dword [rdi+8],GSP_DMA_COHERENT  ; bootGspRmParams.target
     mov dword [rdi+12],WPR_BYTES        ; bootGspRmParams.gspRmDescSize
     mov rax,[buf_dev+8*D3]
@@ -307,6 +375,7 @@ build_fmc_params:
     mov dword [rdi+40],GSP_DMA_COHERENT ; gspRmParams.target
     mov rax,[buf_dev+8*D8]
     mov [rdi+48],rax                    ; gspRmParams.bootArgsOffset
+%endif
     ret
 
 ; COT message (host memory only; B4 copies it into FSP EMEM): MCTP and NVDM
@@ -345,9 +414,14 @@ build_cot:
 %if BMB_STEP >= 7
 ; UNLOADING_GUEST_DRIVER (47): rpc_unloading_guest_driver_v, 8 zero bytes
 ; (bInPMTransition 0, bGc6Entering 0, newLevel 0; NV r535/gsp.c:330-350).
+; 620 unloads with the fire-and-forget GMCAPI GSP_SUSPEND request instead.
 queue_unload:
+%if BMB_FW == 620
+    jmp build_gsp_suspend
+%else
     lea rsi,[zero8]
     mov edx,8
     mov ecx,RPC_FN_UNLOADING_GUEST_DRIVER
     jmp queue_rpc
+%endif
 %endif
