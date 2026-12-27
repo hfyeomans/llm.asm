@@ -74,6 +74,13 @@ k_sp:       db " ",0
 k_nl:       db 10,0
 k_tok_err:  db "M3 FAIL tokenize",10,0
 k_sys_bad:  db "M3 unhandled syscall ",0
+k_im_start:   db "<|im_start|>",0
+k_im_end_nl:  db "<|im_end|>",10,0
+k_role_sys:   db "system",10,0
+k_role_user:  db "user",10,0
+k_role_asst:  db "assistant",10,0
+k_asst_start: db "<|im_start|>assistant",10,0
+k_think:      db "<think>",10,10,"</think>",10,10,0
 
 section .data
 align 8
@@ -340,6 +347,37 @@ is_eos:
 ; bm_http_generate. One stateless turn: the last user message through the
 ; chat template (no think), greedy from KV position 0, each token's bytes
 ; streamed through the request callback.
+; append_cstr(rsi = NUL-terminated string, rdi = cursor, r10 = end) -> rdi
+append_cstr:
+.lp:
+    mov al,[rsi]
+    test al,al
+    jz .out
+    cmp rdi,r10
+    jae .out
+    mov [rdi],al
+    inc rdi
+    inc rsi
+    jmp .lp
+.out:
+    ret
+
+; append_mem(rsi = bytes, rcx = length, rdi = cursor, r10 = end) -> rdi
+append_mem:
+.lp:
+    test rcx,rcx
+    jz .out
+    cmp rdi,r10
+    jae .out
+    mov al,[rsi]
+    mov [rdi],al
+    inc rdi
+    inc rsi
+    dec rcx
+    jmp .lp
+.out:
+    ret
+
 bm_dense_generate:
     enter_blob
     mov r12,rdi                         ; request
@@ -349,6 +387,60 @@ bm_dense_generate:
     mov [r14+HSTAT_COMP_TOKS],rax
     mov [r14+HSTAT_TPS10],rax
     mov [r14+HSTAT_FINISH],rax
+    ; Qwen3 (gg_arch 3): serialize every message as ChatML turns so the
+    ; system (tools), assistant tool calls and tool results reach the model.
+    ; Other arches keep the single last-user-message path.
+    cmp qword [gg_arch],3
+    jne .legacy_prompt
+    lea rdi,[rel http_prompt]
+    lea r10,[rel http_prompt + HTTP_PROMPT_CAP - 1]
+    mov r8,[r12+HREQ_MSGS_PTR]
+    mov r9,[r12+HREQ_MSG_COUNT]
+.chat_msg:
+    test r9,r9
+    jz .chat_end
+    lea rsi,[rel k_im_start]
+    call append_cstr
+    mov rax,[r8]
+    cmp rax,0
+    je .role_sys
+    cmp rax,2
+    je .role_asst
+    lea rsi,[rel k_role_user]
+    jmp .role_emit
+.role_sys:
+    lea rsi,[rel k_role_sys]
+    jmp .role_emit
+.role_asst:
+    lea rsi,[rel k_role_asst]
+.role_emit:
+    call append_cstr
+    mov rsi,[r8+8]
+    mov rcx,[r8+16]
+    call append_mem
+    lea rsi,[rel k_im_end_nl]
+    call append_cstr
+    add r8,HTTP_MSG_ENTRY_SZ
+    dec r9
+    jmp .chat_msg
+.chat_end:
+    lea rsi,[rel k_asst_start]
+    call append_cstr
+    lea rsi,[rel k_think]
+    call append_cstr
+    mov byte [rdi],0
+    lea rbx,[rel g_ctx]
+    lea rdi,[rel http_prompt]
+    mov rsi,[rbx+CTX_BUF_PROMPT]
+    mov rdx,[rbx+CTX_MAX_SEQ]
+    mov ecx,1                           ; raw text: ChatML built above
+    xor r8d,r8d
+    mov r9d,1
+    call gg_encode_prompt
+    test rax,rax
+    jle blob_out
+    jmp .enc_ok
+.legacy_prompt:
     ; last user message -> http_prompt (NUL-terminated)
     xor esi,esi
     xor edx,edx
@@ -384,6 +476,7 @@ bm_dense_generate:
     call gg_encode_prompt
     test rax,rax
     jle blob_out
+.enc_ok:
     mov [r14+HSTAT_PROMPT_TOKS],rax
     mov r13,rax                         ; position
     mov rdi,[rbx+CTX_BUF_PROMPT]

@@ -1557,7 +1557,14 @@ http_tc_settle:
 .chk_fit:
     cmp rbx,HTTP_RESP_BUF_CAP
     pop rbx
-    jbe .ret
+    ja .fit_fail
+%ifdef BMB_ENGINE
+    ; bmb non-stream: the content is the reply text before the <tool_call> tag
+    mov eax,[http_gen_tc_prefix]
+    mov [http_gen_len],eax
+%endif
+    ret
+.fit_fail:
     cmp byte [http_req_stream],0
     jne .fallback_text                  ; streaming: chunked plain text never overflows
     mov dword [http_gen_trunc],1        ; non-streaming: keep valid JSON with finish=length
@@ -1565,6 +1572,7 @@ http_tc_settle:
     ret
 .fallback_text:
     mov qword [http_gen_stats+HSTAT_FINISH],0
+%ifndef BMB_ENGINE
     push rbx
     push r13
     mov rbx,[http_tc_ptr]
@@ -1587,6 +1595,7 @@ http_tc_settle:
 .sent:
     pop r13
     pop rbx
+%endif
 .ret:
     ret
 
@@ -3053,6 +3062,8 @@ http_log_prompt_reply:
 ; nothing changes (ordinary content).
 ; ----------------------------------------------------------------------------
 http_bmb_tool_call:
+    cmp byte [http_req_tools],0
+    je .no
     push rbx
     push r12
     push r13
@@ -3130,11 +3141,10 @@ http_bmb_tool_call:
     dec ebx
     jmp .trim_p
 .set_len:
-    mov [http_gen_len],ebx
+    mov [http_gen_tc_prefix],ebx
     mov qword [http_gen_stats+HSTAT_FINISH],4
     jmp .out
 .no:
-    mov dword [http_gen_orig_len],0
 .out:
     pop r14
     pop r13
@@ -3333,14 +3343,18 @@ http_handle_chat:
     mov rdi,r12
     lea rsi,[http_gen_stats]
     call [http_gen_fn]
+    mov rdi,rbx
+    call http_stop_finish
 %ifdef BMB_ENGINE
     call http_bmb_tool_call
 %endif
     call http_tc_settle
-    mov rdi,rbx
-    call http_stop_finish
     cmp byte [http_stop_hit],1
     jne .ns_trunc
+%ifdef BMB_ENGINE
+    cmp qword [http_gen_stats+HSTAT_FINISH],4
+    je .ns_trunc
+%endif
     mov qword [http_gen_stats+HSTAT_FINISH],0   ; a stop sequence: "stop"
 .ns_trunc:
     cmp dword [http_gen_trunc],0
