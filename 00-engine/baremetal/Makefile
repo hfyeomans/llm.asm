@@ -272,6 +272,9 @@ ifeq ($(BMB_FW),620)
 # Quorra 620.70.10 inputs; override BMB_OGKM / BMB_GSP for other paths.
 BMB_OGKM ?= build/open-gpu-kernel-modules-620.70.10
 BMB_GSP ?= /lib/firmware/nvidia/620.70.10/gsp_ga10x.bin
+else ifeq ($(BMB_FW),570)
+BMB_OGKM ?= build/open-gpu-kernel-modules-570.144
+BMB_GSP ?= /lib/firmware/nvidia/570.144/gsp_ga10x.bin
 else
 BMB_OGKM ?= $(NVIDIA)
 BMB_GSP ?= $(GSP_FIRMWARE)
@@ -381,7 +384,7 @@ BMB_OGKM620 ?= $(if $(filter 620,$(BMB_FW)),$(BMB_OGKM))
 BMB_OGKM570 ?= $(if $(filter 570,$(BMB_FW)),$(BMB_OGKM))
 
 bmb-blobs-test:
-	python3 tests/test_bmb_blobs.py "$(NVIDIA)" $(BMB_OGKM620) $(BMB_OGKM570)
+	python3 tests/test_bmb_blobs.py "$(NVIDIA)" $(if $(BMB_OGKM620),--ogkm620 "$(BMB_OGKM620)") $(if $(BMB_OGKM570),--ogkm570 "$(BMB_OGKM570)")
 
 # 620 msgq v2 transport: r610_rpc.asm built with QV2=1 and stubbed queue regs.
 build/rpc620.so: tests/rpc620.asm drivers/nvidia_ga10x/r610_rpc.asm drivers/nvidia_ga10x/r610_structs.inc | build
