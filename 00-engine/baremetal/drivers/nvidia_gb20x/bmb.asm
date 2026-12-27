@@ -2137,8 +2137,22 @@ b8_init_done:
     jne .init_failed
 %if BMB_FW == 620
 %if BMB_STEP >= 8
-    lea rsi,[rx_wire+RX_HDR+40]         ; GMCAPI GSP_INIT response NVKV
+    ; The NVKV stream must fit the 48 KiB GSP_INIT response buffer and the
+    ; wire bytes queue_pop copied (last_event_len, header RX_HDR+40). An
+    ; over-limit size passes 0, so the decoder fails cleanly (M1 step 1).
     mov edx,[rx_wire+RX_HDR+4]
+    cmp edx,GMCAPI_GSP_INIT_MAX_RESP
+    ja .nvkv_bad
+    mov eax,[last_event_len]
+    cmp eax,RX_HDR+40
+    jbe .nvkv_bad
+    sub eax,RX_HDR+40
+    cmp edx,eax
+    jbe .nvkv_ok
+.nvkv_bad:
+    xor edx,edx
+.nvkv_ok:
+    lea rsi,[rx_wire+RX_HDR+40]         ; GMCAPI GSP_INIT response NVKV
     call m_decode_static_nvkv
 %endif
 %endif

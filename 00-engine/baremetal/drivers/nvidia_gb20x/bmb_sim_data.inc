@@ -153,39 +153,6 @@ dump_vals:
     dump_v v_txseq,tx_seq,4
     dq 0
 %endif
-%if BMB_STEP >= 8
-k_sim_live: db 'SIM: unload with RM objects still allocated.',10,0
-k_sim_rm_unknown: db 'SIM: RPC function not modelled; no reply.',10,0
-%if BMB_STEP >= 9
-k_sim_m2_root: db 'SIM: page directory root differs between the VASes.',10,0
-k_sim_m2_tok: db 'SIM: W12 doorbell value is not a work-submit token.',10,0
-k_sim_m2_dma: db 'SIM: GPU access outside the mapped arena or the page tables.',10,0
-k_sim_m2_hdr: db 'SIM: pushbuffer header not modelled.',10,0
-k_sim_m2_mthd: db 'SIM: method not modelled.',10,0
-k_sim_m2_qmd: db 'SIM: QMD refused (v05 version, SASS, type, cbuf0 or size).',10,0
-sim_m2_shifts: db 56,47,38,29
-%endif
-; GspStaticConfigInfo (1600 B, offsets from oracle-m.json): one 32 GiB FB
-; region less a reserved tail, the 5090 name, internal handles.
-align 8, db 0
-sim_static:
-    times STATIC_REGION_COUNT db 0
-    dd 2,0                              ; numFBRegions
-    dq 0x0,0x7bfffffff,0x0              ; region 0: base, limit, reserved
-    dd 0                                ; performance
-    db 1,1,0                            ; supportCompressed, supportISO, bProtected
-    times 56-31 db 0
-    dq 0x7c0000000,0x7ffffffff,0x0      ; region 1: protected (WPR)
-    dd 0
-    db 0,0,1
-    times 56-31 db 0
-    times STATIC_FB_LENGTH-($-sim_static) db 0
-    dq 0x800000000                      ; fb_length 32 GiB
-    db 'NVIDIA GeForce RTX 5090'
-    times STATIC_FB_LENGTH+8+64-($-sim_static) db 0
-    times STATIC_CLIENT-($-sim_static) db 0
-    dd 0xc1d00001,0xc1d00002,0xc1d00003 ; hInternalClient, Device, Subdevice
-    times STATIC_BYTES-($-sim_static) db 0
 %if BMB_FW == 620
 ; 620 GSP_INIT response NVKV: the same static config fields M1 uses.
 align 8, db 0
@@ -221,6 +188,39 @@ sim620_static_kv:
 sim620_static_kv_end:
 SIM620_STATIC_KV_BYTES equ sim620_static_kv_end - sim620_static_kv
 %endif
+%if BMB_STEP >= 8
+k_sim_live: db 'SIM: unload with RM objects still allocated.',10,0
+k_sim_rm_unknown: db 'SIM: RPC function not modelled; no reply.',10,0
+%if BMB_STEP >= 9
+k_sim_m2_root: db 'SIM: page directory root differs between the VASes.',10,0
+k_sim_m2_tok: db 'SIM: W12 doorbell value is not a work-submit token.',10,0
+k_sim_m2_dma: db 'SIM: GPU access outside the mapped arena or the page tables.',10,0
+k_sim_m2_hdr: db 'SIM: pushbuffer header not modelled.',10,0
+k_sim_m2_mthd: db 'SIM: method not modelled.',10,0
+k_sim_m2_qmd: db 'SIM: QMD refused (v05 version, SASS, type, cbuf0 or size).',10,0
+sim_m2_shifts: db 56,47,38,29
+%endif
+; GspStaticConfigInfo (1600 B, offsets from oracle-m.json): one 32 GiB FB
+; region less a reserved tail, the 5090 name, internal handles.
+align 8, db 0
+sim_static:
+    times STATIC_REGION_COUNT db 0
+    dd 2,0                              ; numFBRegions
+    dq 0x0,0x7bfffffff,0x0              ; region 0: base, limit, reserved
+    dd 0                                ; performance
+    db 1,1,0                            ; supportCompressed, supportISO, bProtected
+    times 56-31 db 0
+    dq 0x7c0000000,0x7ffffffff,0x0      ; region 1: protected (WPR)
+    dd 0
+    db 0,0,1
+    times 56-31 db 0
+    times STATIC_FB_LENGTH-($-sim_static) db 0
+    dq 0x800000000                      ; fb_length 32 GiB
+    db 'NVIDIA GeForce RTX 5090'
+    times STATIC_FB_LENGTH+8+64-($-sim_static) db 0
+    times STATIC_CLIENT-($-sim_static) db 0
+    dd 0xc1d00001,0xc1d00002,0xc1d00003 ; hInternalClient, Device, Subdevice
+    times STATIC_BYTES-($-sim_static) db 0
 ; FIFO_GET_DEVICE_INFO_TABLE from numEntries: three engines, bMore 0.
 %macro sim_di_entry 3
     dd 0,0,%1,%2                        ; engineData: [2] RM engine type, [3] runlist

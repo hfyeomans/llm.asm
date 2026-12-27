@@ -130,9 +130,11 @@ m_decode_static_nvkv:
     jmp .loop
 .seq32:
     mov r13d,ecx
-    lea eax,[r13+1]
-    shr eax,1
-    cmp r12d,eax
+    mov rax,r13
+    inc rax
+    shr rax,1
+    mov ecx,r12d
+    cmp rcx,rax
     jb .bad
     sub r12d,eax
     xor r9d,r9d
@@ -145,8 +147,9 @@ m_decode_static_nvkv:
     inc r9d
     jmp .seq32_loop
 .seq32_end:
-    lea eax,[r13+1]
-    shr eax,1
+    mov rax,r13
+    inc rax
+    shr rax,1
     shl rax,3
     add rbx,rax
     jmp .loop
@@ -171,24 +174,29 @@ m_decode_static_nvkv:
     jmp .loop
 .array8:
     mov r13d,ecx
-    lea eax,[r13+7]
-    shr eax,3
-    cmp r12d,eax
+    mov rax,r13
+    add rax,7
+    shr rax,3
+    mov ecx,r12d
+    cmp rcx,rax
     jb .bad
     sub r12d,eax
     mov rdx,rbx
     mov ecx,r13d
     call nvkv_bytes
-    lea eax,[r13+7]
-    shr eax,3
+    mov rax,r13
+    add rax,7
+    shr rax,3
     shl rax,3
     add rbx,rax
     jmp .loop
 .array32:
     mov r13d,ecx
-    lea eax,[r13+1]
-    shr eax,1
-    cmp r12d,eax
+    mov rax,r13
+    inc rax
+    shr rax,1
+    mov ecx,r12d
+    cmp rcx,rax
     jb .bad
     sub r12d,eax
     test r13d,r13d
@@ -196,8 +204,9 @@ m_decode_static_nvkv:
     mov eax,[rbx]
     call nvkv_u32
 .array32_end:
-    lea eax,[r13+1]
-    shr eax,1
+    mov rax,r13
+    inc rax
+    shr rax,1
     shl rax,3
     add rbx,rax
     jmp .loop
