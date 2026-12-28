@@ -291,6 +291,29 @@ class M5Prompt(unittest.TestCase):
             ]},
         ], "tools": TOOLS})
 
+    def test_assistant_tool_calls_before_content(self):
+        self.check_request({"messages": [
+            {"role": "user", "content": USER_MSG},
+            {"role": "assistant",
+             "tool_calls": [{"id": "call_0", "type": "function",
+                             "function": {"name": "read_code", "arguments": "{}"}}],
+             "content": "Checking."},
+        ], "tools": TOOLS})
+
+    def test_consecutive_tool_results_share_user_turn(self):
+        msgs = self.check_request({"messages": [
+            {"role": "user", "content": USER_MSG},
+            {"role": "assistant", "content": None, "tool_calls": [
+                {"id": "call_0", "type": "function",
+                 "function": {"name": "read_code", "arguments": "{}"}},
+                {"id": "call_1", "type": "function",
+                 "function": {"name": "now", "arguments": "{}"}},
+            ]},
+            {"role": "tool", "tool_call_id": "call_0", "content": '{"code": "123456"}'},
+            {"role": "tool", "tool_call_id": "call_1", "content": '{"time": "noon"}'},
+        ], "tools": TOOLS})
+        self.assertEqual([r for r, _ in msgs], [0, 1, 2, 1, 1])
+
     def test_system_message_without_tools(self):
         self.check_request({"messages": [
             {"role": "system", "content": "You are helpful."},
@@ -315,6 +338,26 @@ class M5Prompt(unittest.TestCase):
         for msgs, expected in ((plain, REF_PLAIN_IDS), (turn1, REF_TURN1_IDS), (turn2, REF_TURN2_IDS)):
             got = self.builder_tokens(msgs, gguf=path)
             self.assertEqual(got, [int(x) for x in expected.split()])
+        two_calls = [
+            {"role": "user", "content": USER_MSG},
+            {"role": "assistant", "content": None, "tool_calls": [
+                {"id": "call_0", "type": "function",
+                 "function": {"name": "read_code", "arguments": "{}"}},
+                {"id": "call_1", "type": "function",
+                 "function": {"name": "now", "arguments": "{}"}},
+            ]},
+            {"role": "tool", "tool_call_id": "call_0", "content": '{"code": "123456"}'},
+            {"role": "tool", "tool_call_id": "call_1", "content": '{"time": "noon"}'},
+        ]
+        msgs = [
+            (0, TOOLS_TEXT.encode()),
+            (1, USER_MSG.encode()),
+            (2, (ASST_XML + "\n<tool_call>\n<function=now>\n</function>\n</tool_call>").encode()),
+            (1, TOOL_RESP.encode()),
+            (1, b'<tool_response>\n{"time": "noon"}\n</tool_response>'),
+        ]
+        self.assertEqual(self.builder_tokens(msgs, gguf=path),
+                         self.raw_tokens(render_template(two_calls, TOOLS), gguf=path))
 
 
 if __name__ == "__main__":

@@ -2489,8 +2489,9 @@ http_parse_chat_json:
     jae .mobj_no_tr_pre
     add qword [http_msg_text_cur],HTTP_TR_PRE_LEN   ; room for a tool result's opening tag
 .mobj_no_tr_pre:
-    mov r14,[http_msg_text_cur]         ; text_ptr: content and tool calls, in key order
+    mov r14,[http_msg_text_cur]         ; text_ptr: content and tool calls, rendered content first
     xor ebx,ebx                         ; text_len
+    mov qword [http_tc_arr_ptr],0       ; no assistant tool_calls field seen yet
 
 .mfield_lp:
     call json_skip_ws
@@ -2606,13 +2607,12 @@ http_parse_chat_json:
     jz .skip_mval
     cmp byte [rsi],'['
     jne .skip_mval                      ; null
-    mov rdx,rbx
-    call http_parse_tool_calls          ; appends the calls as text
+    ; JSON object keys have no order: remember the array and render the calls
+    ; after the message content at .mobj_end.
+    mov [http_tc_arr_ptr],rsi
+    call json_skip_value
     test eax,eax
-    js .fail
-    jz .too_large
-    mov rbx,[http_msg_text_cur]
-    sub rbx,r14
+    jz .fail
     jmp .mfield_lp
 
 .chk_content_arr:
@@ -2703,6 +2703,20 @@ http_parse_chat_json:
 
 .mobj_end:
     inc rsi                             ; consume '}'
+    cmp qword [http_tc_arr_ptr],0
+    je .no_deferred_tc
+    push rsi
+    mov rdx,rbx
+    mov rsi,[http_tc_arr_ptr]
+    call http_parse_tool_calls          ; appends the calls after the content
+    pop rsi
+    test eax,eax
+    js .fail
+    jz .too_large
+    mov rbx,[http_msg_text_cur]
+    sub rbx,r14
+    mov qword [http_tc_arr_ptr],0
+.no_deferred_tc:
     cmp r13d,3
     jne .m_store
     ; A tool result goes to the model as a user turn: <tool_response>\n...\n</tool_response>

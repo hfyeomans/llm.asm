@@ -77,6 +77,7 @@ http_stop_hold:     resb HTTP_STOP_CAP
 http_stop_out:      resb 256
 ; Caller-defined tools ("tools" in the request)
 http_req_tools_ptr: resq 1              ; the raw "tools" array in the request body, 0 = none
+http_tc_arr_ptr:    resq 1              ; assistant message tool_calls array (rendered after content)
 http_tc_ptr:        resq 1              ; set by the engine with finish 4: the model's call,
 http_tc_len:        resq 1              ;   {"name": ..., "arguments": {...}}
 http_gen_orig_len:  resd 1              ; full generated length before a tool-call tag trim (bmb)

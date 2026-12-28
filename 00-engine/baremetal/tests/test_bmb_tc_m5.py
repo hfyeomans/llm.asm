@@ -200,6 +200,21 @@ class BmbM5ToolCall(unittest.TestCase):
             "Checking.\n\n<tool_call>\n<function=read_code>\n</function>\n</tool_call>\n"
             "<tool_call>\n<function=now>\n</function>\n</tool_call>")))
 
+    def test_assistant_tool_calls_before_content(self):
+        # JSON object field order must not change the rendered message: content
+        # always precedes the tool calls in the Qwen3.5 template.
+        messages = [
+            {"role": "user", "content": USER_MSG},
+            {"role": "assistant",
+             "tool_calls": [{"id": "call_0", "type": "function",
+                             "function": {"name": "read_code", "arguments": "{}"}}],
+             "content": "Checking."},
+        ]
+        _, err = self.run_harness("dump", body(messages, tools=TOOLS))
+        msgs = parse_dump(err)
+        self.assertEqual(msgs[2], (2, (
+            "Checking.\n\n<tool_call>\n<function=read_code>\n</function>\n</tool_call>")))
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
