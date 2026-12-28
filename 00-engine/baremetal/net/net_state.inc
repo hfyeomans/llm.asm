@@ -44,7 +44,8 @@ http_req_max_tokens: resq 1
 http_req_msg_count: resq 1
 http_msg_text_cur:  resq 1
 http_req_stream:    resb 1
-resb 3
+http_sse_hdr_sent:  resb 1              ; streaming: 200 SSE header already sent
+resb 2
 http_utf8_len:      resd 1
 http_gen_len:       resd 1
 http_gen_trunc:     resd 1

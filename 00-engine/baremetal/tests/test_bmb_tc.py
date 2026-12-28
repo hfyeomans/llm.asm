@@ -38,7 +38,7 @@ def body(**extra):
 
 
 class BmbToolCall(unittest.TestCase):
-    def exchange(self, mode, payload, status=200):
+    def exchange_raw(self, mode, payload, status=200):
         wire = b"\r\n".join((
             CHAT, HOST, AUTH, CT,
             b"Content-Length: " + str(len(payload)).encode(),
@@ -49,6 +49,10 @@ class BmbToolCall(unittest.TestCase):
         self.assertEqual(out.returncode, 0, out.stderr)
         headers, resp = out.stdout.split(b"\r\n\r\n", 1)
         self.assertEqual(int(headers.split()[1]), status, out.stdout[:300])
+        return headers, resp
+
+    def exchange(self, mode, payload, status=200):
+        _, resp = self.exchange_raw(mode, payload, status)
         return json.loads(resp)
 
     def message(self, r):
@@ -104,6 +108,26 @@ class BmbToolCall(unittest.TestCase):
 
     def test_engine_error_returns_400(self):
         r = self.exchange("fail", body(), status=400)
+        self.assertIn("context window", r["error"]["message"])
+
+    def test_stream_sends_text(self):
+        headers, raw = self.exchange_raw("tool", body(stream=True))
+        self.assertIn(b"text/event-stream", headers.lower())
+        text = raw.decode()
+        pieces = []
+        finish = None
+        for line in text.splitlines():
+            if line.startswith("data: ") and line != "data: [DONE]":
+                choice = json.loads(line[6:])["choices"][0]
+                pieces.append(choice.get("delta", {}).get("content") or "")
+                if choice.get("finish_reason"):
+                    finish = choice["finish_reason"]
+        self.assertEqual("".join(pieces), REPLY_TOOL)
+        self.assertEqual(finish, "stop")
+        self.assertIn("data: [DONE]", text)
+
+    def test_stream_engine_error_returns_400(self):
+        r = self.exchange("fail", body(stream=True), status=400)
         self.assertIn("context window", r["error"]["message"])
 
 

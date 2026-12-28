@@ -2481,6 +2481,31 @@ http_parse_chat_json:
 ; http_sse_emit_bytes(rdi=tcb, rsi=bytes_ptr, edx=len) -> eax = 1 ok / 0 abort
 ; Formats one OpenAI chat.completion.chunk SSE event and sends over TCP!
 ; ----------------------------------------------------------------------------
+; http_sse_begin(rdi=tcb) -> eax = 1 ok, 0 if the header could not be sent.
+; Sends the HTTP/1.1 200 SSE header once, before the first chunk, so a
+; prompt rejected before any token can still answer with HTTP 400.
+http_sse_begin:
+    cmp byte [http_sse_hdr_sent],0
+    jne .ok
+    push rbx
+    mov rbx,rdi
+    lea rsi,[k_http_sse_hdr]
+    mov edx,K_HTTP_SSE_HDR_LEN
+    call tcp_send
+    test eax,eax
+    jz .fail
+    mov byte [http_sse_hdr_sent],1
+    mov eax,1
+    pop rbx
+    ret
+.fail:
+    xor eax,eax
+    pop rbx
+    ret
+.ok:
+    mov eax,1
+    ret
+
 http_sse_emit_bytes:
     test edx,edx
     jz .ok
@@ -2491,6 +2516,9 @@ http_sse_emit_bytes:
     mov rbx,rdi                         ; tcb
     mov r12,rsi                         ; bytes_ptr
     mov r13d,edx                        ; len
+    call http_sse_begin
+    test eax,eax
+    jz .fail_pop
 
     lea rdi,[http_sse_buf]
     lea r14,[rdi+HTTP_SSE_BUF_CAP-4]
@@ -2511,6 +2539,13 @@ http_sse_emit_bytes:
     sub rdx,rsi
     mov rdi,rbx
     call tcp_send
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+.fail_pop:
+    xor eax,eax
     pop r14
     pop r13
     pop r12
@@ -3234,21 +3269,18 @@ http_handle_chat:
     je .do_nonstream
 
     ; === STREAMING SSE MODE ("stream": true) ===
+    mov byte [http_sse_hdr_sent],0
     lea rax,[http_sse_token_cb]
     call .use_cb
 
-    ; Immediately send HTTP/1.1 200 OK SSE headers before first token!
-    mov rdi,rbx
-    lea rsi,[k_http_sse_hdr]
-    mov edx,K_HTTP_SSE_HDR_LEN
-    call tcp_send
-    test eax,eax
-    jz .fin_infer
-
-    ; Invoke bare-metal Qwen3.5 engine!
+    ; Invoke bare-metal Qwen3.5 engine! The 200 SSE header is sent lazily by
+    ; http_sse_begin() with the first chunk, so a prompt rejected before any
+    ; token (engine returns < 0) still answers with an HTTP 400 error.
     mov rdi,r12
     lea rsi,[http_gen_stats]
     call [http_gen_fn]
+    test rax,rax
+    js .sse_gen_fail
     call http_tc_settle
     mov rdi,rbx
     call http_stop_finish
@@ -3265,11 +3297,29 @@ http_handle_chat:
     lea rsi,[http_utf8_carry]
     call http_sse_emit_bytes
     mov dword [http_utf8_len],0
+    jmp .sse_finish
+
+.sse_gen_fail:
+    ; Engine rejected the prompt. If no chunk (and therefore no 200 header)
+    ; was sent yet, answer with HTTP 400; otherwise finish the stream.
+    cmp byte [http_sse_hdr_sent],0
+    jne .sse_carry
+    mov rdi,rbx
+    lea rsi,[k_http_400]
+    lea rdx,[k_ct_json]
+    lea rcx,[k_err_ctx]
+    mov r8d,K_ERR_CTX_LEN
+    call http_send_simple
+    jmp .fin_infer
 
 .sse_finish:
     ; Emit final finish_reason chunk + data: [DONE]\n\n
     cmp byte [rbx+TCB_STATE],TCP_CLOSED
     je .log_chat
+    mov rdi,rbx
+    call http_sse_begin
+    test eax,eax
+    jz .log_chat
     lea rdi,[http_sse_buf]
     lea r14,[rdi+HTTP_SSE_BUF_CAP-4]
     cmp qword [http_gen_stats+HSTAT_FINISH],4

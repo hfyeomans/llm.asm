@@ -305,7 +305,7 @@ m3_http_generate:
     mov qword [rsi+HSTAT_FINISH],2
     mov ebx,-1
 .ok:
-    mov eax,ebx
+    movsxd rax,ebx                      ; keep the sign of a negative result
     pop rbx
     ret
 m3_gen:                                 ; rdi = request
