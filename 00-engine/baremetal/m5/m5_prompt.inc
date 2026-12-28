@@ -8,7 +8,10 @@
 ;     think block (tok_think, "\n\n", tok_think_end, "\n\n") before its content;
 ;   - the generation prompt is the same assistant turn prefix;
 ;   - content is encoded with encode_raw so the added tokens (<tool_call>,
-;     </tool_call>, <tool_response>, </tool_response>) stay single vocab ids.
+;     </tool_call>, <tool_response>, </tool_response>) stay single vocab ids;
+;   - role 3 is a tool result (kept distinct from role 1 user turns so literal
+;     user text cannot join a tool-result envelope); consecutive role 3 turns
+;     share one <|im_start|>user envelope.
 ; Tool definitions, assistant tool_calls XML history and <tool_response> turns
 ; are rendered by net/http_openai.inc (BM_M5).
 ; ============================================================================
@@ -21,7 +24,6 @@
 
 section .bss
 m5_tool_run:  resb 1                   ; an open user envelope holds tool results
-m5_cur_tool:  resb 1                   ; current message is a <tool_response> user turn
 
 section .rodata
 k_role_sys:   db "system",10
@@ -246,30 +248,19 @@ m5_push_turn_end:
     ret
 
 ; m5_next_tool_resp: eax = 1 when message rbx+1 (r12 = msgs, r13 = count) is a
-; user <tool_response> turn. Preserves rdi and rbp.
+; role 3 tool result. Preserves rdi and rbp.
 m5_next_tool_resp:
-    push rdx
-    push rcx
-    push rsi
     lea rax,[rbx+1]
     cmp rax,r13
     jae .no
     imul rax,rax,HTTP_MSG_ENTRY_SZ
     lea rsi,[r12+rax]
-    cmp dword [rsi],1
+    cmp dword [rsi],3
     jne .no
-    mov rdx,[rsi+8]
-    mov rcx,[rsi+16]
-    call m5_is_tool_response
-    pop rsi
-    pop rcx
-    pop rdx
+    mov eax,1
     ret
 .no:
     xor eax,eax
-    pop rsi
-    pop rcx
-    pop rdx
     ret
 
 ; m5_is_tool_response(rdx = text, rcx = len) -> eax = 1 when the trimmed text
@@ -365,15 +356,6 @@ m5_build_prompt:
     jae .msg_done
     imul rax,rbx,HTTP_MSG_ENTRY_SZ
     lea rbp,[r12+rax]
-    mov byte [rel m5_cur_tool],0
-    mov esi,[rbp]
-    cmp esi,1
-    jne .not_toolchk
-    mov rdx,[rbp+8]
-    mov rcx,[rbp+16]
-    call m5_is_tool_response
-    mov [rel m5_cur_tool],al
-.not_toolchk:
     mov esi,[rbp]
     mov rdx,[rbp+8]
     mov rcx,[rbp+16]
@@ -388,8 +370,8 @@ m5_build_prompt:
     jbe .len_ok
     mov rcx,r8
 .len_ok:
-    cmp byte [rel m5_cur_tool],0
-    jne .tool_resp
+    cmp esi,3
+    je .tool_resp
     cmp esi,2
     jne .normal
     cmp rbx,r15

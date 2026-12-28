@@ -2719,8 +2719,8 @@ http_parse_chat_json:
 .no_deferred_tc:
     cmp r13d,3
     jne .m_store
-    ; A tool result goes to the model as a user turn: <tool_response>\n...\n</tool_response>
-    mov r13d,1
+    ; A tool result keeps role 3 and wraps its content: the M5 prompt builder
+    ; groups tool turns by role; M3 renders role 3 as a user turn.
     lea rdi,[r14+rbx]
     lea rax,[rdi+20]
     lea rdx,[http_msg_text_buf + HTTP_MSG_TEXT_CAP - 1]

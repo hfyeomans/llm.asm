@@ -180,7 +180,7 @@ class BmbM5ToolCall(unittest.TestCase):
             (0, TOOLS_TEXT),
             (1, USER_MSG),
             (2, "<tool_call>\n<function=read_code>\n</function>\n</tool_call>"),
-            (1, '<tool_response>\n{"code": "123456"}\n</tool_response>'),
+            (3, '<tool_response>\n{"code": "123456"}\n</tool_response>'),
         ])
 
     def test_assistant_content_with_two_calls(self):

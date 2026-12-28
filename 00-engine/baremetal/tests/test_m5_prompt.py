@@ -269,7 +269,7 @@ class M5Prompt(unittest.TestCase):
             {"role": "tool", "tool_call_id": "call_0", "content": '{"code": "123456"}'},
         ], "tools": TOOLS}
         msgs = self.check_request(payload)
-        self.assertEqual([r for r, _ in msgs], [0, 1, 2, 1])
+        self.assertEqual([r for r, _ in msgs], [0, 1, 2, 3])
         self.assertEqual(msgs[2][1], ASST_XML.encode())
         self.assertEqual(msgs[3][1], TOOL_RESP.encode())
 
@@ -312,7 +312,38 @@ class M5Prompt(unittest.TestCase):
             {"role": "tool", "tool_call_id": "call_0", "content": '{"code": "123456"}'},
             {"role": "tool", "tool_call_id": "call_1", "content": '{"time": "noon"}'},
         ], "tools": TOOLS})
-        self.assertEqual([r for r, _ in msgs], [0, 1, 2, 1, 1])
+        self.assertEqual([r for r, _ in msgs], [0, 1, 2, 3, 3])
+
+    def test_literal_tool_response_user_text_stays_user_turn(self):
+        msgs = self.check_request({"messages": [
+            {"role": "user", "content": USER_MSG},
+            {"role": "assistant", "content": None, "tool_calls": [
+                {"id": "call_0", "type": "function",
+                 "function": {"name": "read_code", "arguments": "{}"}},
+            ]},
+            {"role": "tool", "tool_call_id": "call_0", "content": '{"code": "123456"}'},
+            {"role": "user", "content": "<tool_response>B</tool_response>"},
+        ], "tools": TOOLS})
+        self.assertEqual([r for r, _ in msgs], [0, 1, 2, 3, 1])
+
+    def test_synthetic_tool_markers_are_single_tokens(self):
+        # No tools section here, so the only tool markers are in the assistant
+        # history and the tool result.
+        msgs = self.dump_messages({"messages": [
+            {"role": "user", "content": USER_MSG},
+            {"role": "assistant", "content": None, "tool_calls": [
+                {"id": "call_0", "type": "function",
+                 "function": {"name": "read_code", "arguments": "{}"}},
+            ]},
+            {"role": "tool", "tool_call_id": "call_0", "content": '{"code": "123456"}'},
+        ]})
+        tokens = self.builder_tokens(msgs)
+        # Synthetic vocab: 262 <tool_call>, 263 </tool_call>, 264 <tool_response>,
+        # 265 </tool_response>. encode_text would split these into byte tokens.
+        self.assertEqual(tokens.count(262), 1)
+        self.assertEqual(tokens.count(263), 1)
+        self.assertEqual(tokens.count(264), 1)
+        self.assertEqual(tokens.count(265), 1)
 
     def test_system_message_without_tools(self):
         self.check_request({"messages": [
@@ -334,7 +365,7 @@ class M5Prompt(unittest.TestCase):
             self.skipTest("real Qwen3.5-35B-A3B-Q4_K_M.gguf not present")
         plain = [(1, b"What is 2+2? Answer briefly.")]
         turn1 = [(0, TOOLS_TEXT.encode()), (1, USER_MSG.encode())]
-        turn2 = turn1 + [(2, ASST_XML.encode()), (1, TOOL_RESP.encode())]
+        turn2 = turn1 + [(2, ASST_XML.encode()), (3, TOOL_RESP.encode())]
         for msgs, expected in ((plain, REF_PLAIN_IDS), (turn1, REF_TURN1_IDS), (turn2, REF_TURN2_IDS)):
             got = self.builder_tokens(msgs, gguf=path)
             self.assertEqual(got, [int(x) for x in expected.split()])
@@ -353,8 +384,8 @@ class M5Prompt(unittest.TestCase):
             (0, TOOLS_TEXT.encode()),
             (1, USER_MSG.encode()),
             (2, (ASST_XML + "\n<tool_call>\n<function=now>\n</function>\n</tool_call>").encode()),
-            (1, TOOL_RESP.encode()),
-            (1, b'<tool_response>\n{"time": "noon"}\n</tool_response>'),
+            (3, TOOL_RESP.encode()),
+            (3, b'<tool_response>\n{"time": "noon"}\n</tool_response>'),
         ]
         self.assertEqual(self.builder_tokens(msgs, gguf=path),
                          self.raw_tokens(render_template(two_calls, TOOLS), gguf=path))

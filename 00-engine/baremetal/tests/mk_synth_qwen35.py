@@ -39,7 +39,8 @@ def byte_vocab():
     alphabet = {b: chr(b) for b in visible}
     alphabet.update({b: chr(256 + i) for i, b in enumerate(invisible)})
     tokens = [alphabet[b] for b in range(256)]
-    tokens += ["<|im_start|>", "<|im_end|>", "<think>", "</think>", "ab", "abc"]
+    tokens += ["<|im_start|>", "<|im_end|>", "<think>", "</think>", "ab", "abc",
+               "<tool_call>", "</tool_call>", "<tool_response>", "</tool_response>"]
     return tokens
 
 
@@ -88,7 +89,8 @@ def build(out_path: Path):
         meta["qwen35moe." + k] = scalar(v)
     meta["tokenizer.ggml.tokens"] = array(tokens, 8)
     meta["tokenizer.ggml.merges"] = array(["a b", "ab c"], 8)
-    meta["tokenizer.ggml.token_type"] = array([3 if 256 <= i < 260 else 1 for i in range(vocab)], 5)
+    special = set(range(256, 260)) | {262, 263, 264, 265}
+    meta["tokenizer.ggml.token_type"] = array([3 if i in special else 1 for i in range(vocab)], 5)
 
     rows = []
 
