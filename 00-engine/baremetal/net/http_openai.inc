@@ -3300,15 +3300,25 @@ http_handle_chat:
     jmp .sse_finish
 
 .sse_gen_fail:
-    ; Engine rejected the prompt. If no chunk (and therefore no 200 header)
-    ; was sent yet, answer with HTTP 400; otherwise finish the stream.
+    ; Engine returned a negative result. If no chunk (and therefore no 200
+    ; header) was sent yet, answer -1 as 400 (rejected prompt) and any other
+    ; negative as 503 (engine failure); otherwise finish the stream.
     cmp byte [http_sse_hdr_sent],0
     jne .sse_carry
     mov rdi,rbx
+    cmp rax,-1
+    jne .sse_eng_fail
     lea rsi,[k_http_400]
     lea rdx,[k_ct_json]
     lea rcx,[k_err_ctx]
     mov r8d,K_ERR_CTX_LEN
+    call http_send_simple
+    jmp .fin_infer
+.sse_eng_fail:
+    lea rsi,[k_http_503]
+    lea rdx,[k_ct_json]
+    lea rcx,[k_err_eng]
+    mov r8d,K_ERR_ENG_LEN
     call http_send_simple
     jmp .fin_infer
 
@@ -3481,13 +3491,23 @@ http_handle_chat:
     mov byte [net_in_infer],0
     jmp .done
 .ns_gen_fail:
-    ; The engine returned an error before generating (e.g. the prompt exceeds
-    ; the model context window): send an error, not an empty completion.
+    ; Engine returned a negative result before generating: -1 is a rejected
+    ; prompt (context limit / NUL) -> 400; any other negative is an engine
+    ; failure (GPU fault, dead serving) -> 503. Never an empty 200.
     mov rdi,rbx
+    cmp rax,-1
+    jne .ns_eng_fail
     lea rsi,[k_http_400]
     lea rdx,[k_ct_json]
     lea rcx,[k_err_ctx]
     mov r8d,K_ERR_CTX_LEN
+    call http_send_simple
+    jmp .fin_infer
+.ns_eng_fail:
+    lea rsi,[k_http_503]
+    lea rdx,[k_ct_json]
+    lea rcx,[k_err_eng]
+    mov r8d,K_ERR_ENG_LEN
     call http_send_simple
     jmp .fin_infer
 ; rax = the callback for this reply; with "stop" sequences the filter goes in front

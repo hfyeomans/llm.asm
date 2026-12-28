@@ -37,7 +37,12 @@ _start:
     jmp .big
 .not_b:
     cmp byte [rsi],'f'
+    jne .not_f
+    cmp byte [rsi+2],'i'                ; "fail" (-1) vs "fault" (-2)
     je .fail
+    lea rdi,[fixture_generate_fault]
+    jmp .reg
+.not_f:
     cmp byte [rsi],'t'
     je .reg
 .badcall:
@@ -166,6 +171,15 @@ fixture_generate_fail:
     mov qword [rsi+HSTAT_TPS10],0
     mov qword [rsi+HSTAT_FINISH],0
     mov rax,-1
+    ret
+
+; fault: no output, returns -2 (the M3 wrapper's GPU-fault/dead result).
+fixture_generate_fault:
+    mov qword [rsi+HSTAT_PROMPT_TOKS],0
+    mov qword [rsi+HSTAT_COMP_TOKS],0
+    mov qword [rsi+HSTAT_TPS10],0
+    mov qword [rsi+HSTAT_FINISH],2
+    mov rax,-2
     ret
 
 ; big: builds the reply in big_buf and streams it.

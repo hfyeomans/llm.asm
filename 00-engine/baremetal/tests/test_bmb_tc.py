@@ -130,6 +130,14 @@ class BmbToolCall(unittest.TestCase):
         r = self.exchange("fail", body(stream=True), status=400)
         self.assertIn("context window", r["error"]["message"])
 
+    def test_engine_failure_returns_503(self):
+        r = self.exchange("fault", body(), status=503)
+        self.assertIn("engine failed", r["error"]["message"])
+
+    def test_stream_engine_failure_returns_503(self):
+        r = self.exchange("fault", body(stream=True), status=503)
+        self.assertIn("engine failed", r["error"]["message"])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

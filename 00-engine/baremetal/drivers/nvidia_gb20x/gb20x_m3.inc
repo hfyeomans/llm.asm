@@ -280,8 +280,8 @@ m3_env_free:                            ; rdi = address, rsi = bytes
 
 ; m3_http_generate(rdi = request, rsi = stats): net/http_openai.inc's
 ; engine hook. The blob runs under eh_guard; a GPU fault ends serving.
-; Returns the blob's result: 0 ok, negative when the prompt was rejected
-; (e.g. context limit), or -1 after a GPU fault / once serving is dead.
+; Returns the blob's result: 0 ok, -1 when the prompt was rejected (e.g.
+; context limit), or -2 after a GPU fault / once serving is dead.
 m3_http_generate:
     push rbx
     mov [m3_gen_stats],rsi
@@ -303,7 +303,7 @@ m3_http_generate:
 .dead:
     mov rsi,[m3_gen_stats]
     mov qword [rsi+HSTAT_FINISH],2
-    mov ebx,-1
+    mov ebx,-2                          ; engine failure, not a rejected prompt
 .ok:
     movsxd rax,ebx                      ; keep the sign of a negative result
     pop rbx
