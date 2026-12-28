@@ -30,7 +30,10 @@ default rel
 %include "m3_env.inc"
 
 %define SELFTEST_N 32
-%define HTTP_PROMPT_CAP 16384
+; HTTP_MSG_TEXT_CAP (16384) bounds all message text in http_msg_text_buf;
+; ChatML adds up to 33 B per message (64 messages max) plus the 41 B
+; assistant prefix, so 20480 holds any accepted conversation.
+%define HTTP_PROMPT_CAP 20480
 %define HTTP_DEFAULT_TOKENS 512
 
 ; net/http_openai.inc request / stats layouts
@@ -74,6 +77,13 @@ k_sp:       db " ",0
 k_nl:       db 10,0
 k_tok_err:  db "M3 FAIL tokenize",10,0
 k_sys_bad:  db "M3 unhandled syscall ",0
+k_im_start:   db "<|im_start|>",0
+k_im_end_nl:  db "<|im_end|>",10,0
+k_role_sys:   db "system",10,0
+k_role_user:  db "user",10,0
+k_role_asst:  db "assistant",10,0
+k_asst_start: db "<|im_start|>assistant",10,0
+k_think:      db "<think>",10,10,"</think>",10,10,0
 
 section .data
 align 8
@@ -335,11 +345,65 @@ is_eos:
     or eax,1                            ; ZF clear
     ret
 
+; scan_nul(rsi = bytes, rcx = length) -> eax = 1 when a NUL byte is present.
+; gg_encode_prompt measures the prompt with str_len, so an embedded NUL would
+; silently drop the rest of the conversation. Preserves rsi and rcx.
+scan_nul:
+    mov rdx,rsi
+    mov rax,rcx
+.lp:
+    test rax,rax
+    jz .no
+    cmp byte [rdx],0
+    je .yes
+    inc rdx
+    dec rax
+    jmp .lp
+.no:
+    xor eax,eax
+    ret
+.yes:
+    mov eax,1
+    ret
+
+; append_cstr(rsi = NUL-terminated string, rdi = cursor, r10 = end) -> rdi
+append_cstr:
+.lp:
+    mov al,[rsi]
+    test al,al
+    jz .out
+    cmp rdi,r10
+    jae .out
+    mov [rdi],al
+    inc rdi
+    inc rsi
+    jmp .lp
+.out:
+    ret
+
+; append_mem(rsi = bytes, rcx = length, rdi = cursor, r10 = end) -> rdi
+append_mem:
+.lp:
+    test rcx,rcx
+    jz .out
+    cmp rdi,r10
+    jae .out
+    mov al,[rsi]
+    mov [rdi],al
+    inc rdi
+    inc rsi
+    dec rcx
+    jmp .lp
+.out:
+    ret
+
 ; ---------------------------------------------------------------------------
 ; bm_dense_generate(rdi = request, rsi = stats): net/http_openai.inc's
-; bm_http_generate. One stateless turn: the last user message through the
-; chat template (no think), greedy from KV position 0, each token's bytes
-; streamed through the request callback.
+; bm_http_generate. One stateless turn: the message list through the chat
+; template (no think), greedy from KV position 0, each token's bytes streamed
+; through the request callback. rax = 0, or -1 when the prompt cannot be
+; encoded (too long for the context, or a message contains a NUL byte).
+; ---------------------------------------------------------------------------
 bm_dense_generate:
     enter_blob
     mov r12,rdi                         ; request
@@ -349,6 +413,63 @@ bm_dense_generate:
     mov [r14+HSTAT_COMP_TOKS],rax
     mov [r14+HSTAT_TPS10],rax
     mov [r14+HSTAT_FINISH],rax
+    ; Qwen3 (gg_arch 3): serialize every message as ChatML turns so the
+    ; system (tools), assistant tool calls and tool results reach the model.
+    ; Other arches keep the single last-user-message path.
+    cmp qword [gg_arch],3
+    jne .legacy_prompt
+    lea rdi,[rel http_prompt]
+    lea r10,[rel http_prompt + HTTP_PROMPT_CAP - 1]
+    mov r8,[r12+HREQ_MSGS_PTR]
+    mov r9,[r12+HREQ_MSG_COUNT]
+.chat_msg:
+    test r9,r9
+    jz .chat_end
+    lea rsi,[rel k_im_start]
+    call append_cstr
+    mov rax,[r8]
+    cmp rax,0
+    je .role_sys
+    cmp rax,2
+    je .role_asst
+    lea rsi,[rel k_role_user]
+    jmp .role_emit
+.role_sys:
+    lea rsi,[rel k_role_sys]
+    jmp .role_emit
+.role_asst:
+    lea rsi,[rel k_role_asst]
+.role_emit:
+    call append_cstr
+    mov rsi,[r8+8]
+    mov rcx,[r8+16]
+    call scan_nul
+    test eax,eax
+    jnz .gen_fail
+    call append_mem
+    lea rsi,[rel k_im_end_nl]
+    call append_cstr
+    add r8,HTTP_MSG_ENTRY_SZ
+    dec r9
+    jmp .chat_msg
+.chat_end:
+    lea rsi,[rel k_asst_start]
+    call append_cstr
+    lea rsi,[rel k_think]
+    call append_cstr
+    mov byte [rdi],0
+    lea rbx,[rel g_ctx]
+    lea rdi,[rel http_prompt]
+    mov rsi,[rbx+CTX_BUF_PROMPT]
+    mov rdx,[rbx+CTX_MAX_SEQ]
+    mov ecx,1                           ; raw text: ChatML built above
+    xor r8d,r8d
+    mov r9d,1
+    call gg_encode_prompt
+    test rax,rax
+    jle .gen_fail
+    jmp .enc_ok
+.legacy_prompt:
     ; last user message -> http_prompt (NUL-terminated)
     xor esi,esi
     xor edx,edx
@@ -370,8 +491,11 @@ bm_dense_generate:
     jbe .fits
     mov edx,HTTP_PROMPT_CAP - 1
 .fits:
-    lea rdi,[rel http_prompt]
     mov rcx,rdx
+    call scan_nul
+    test eax,eax
+    jnz .gen_fail
+    lea rdi,[rel http_prompt]
     rep movsb
     mov byte [rdi],0
     lea rbx,[rel g_ctx]
@@ -383,7 +507,8 @@ bm_dense_generate:
     mov r9d,1
     call gg_encode_prompt
     test rax,rax
-    jle blob_out
+    jle .gen_fail
+.enc_ok:
     mov [r14+HSTAT_PROMPT_TOKS],rax
     mov r13,rax                         ; position
     mov rdi,[rbx+CTX_BUF_PROMPT]
@@ -454,6 +579,9 @@ bm_dense_generate:
     mov [r14+HSTAT_TPS10],rax
 .done:
     xor eax,eax
+    jmp blob_out
+.gen_fail:
+    mov rax,-1
     jmp blob_out
 
 ; ---------------------------------------------------------------------------

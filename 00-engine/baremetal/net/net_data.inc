@@ -185,6 +185,10 @@ k_err_ct:        db `{"error":{"message":"Content-Type must be application/json"
 K_ERR_CT_LEN     equ ($ - k_err_ct)
 k_err_noeng:     db `{"error":{"message":"Inference engine not loaded","type":"server_error"}}`
 K_ERR_NOENG_LEN  equ ($ - k_err_noeng)
+k_err_ctx:       db `{"error":{"message":"Prompt exceeds the model context window","type":"invalid_request_error"}}`
+K_ERR_CTX_LEN    equ ($ - k_err_ctx)
+k_err_eng:       db `{"error":{"message":"Inference engine failed","type":"server_error"}}`
+K_ERR_ENG_LEN    equ ($ - k_err_eng)
 
 k_health:        db '{"status":"ok"}'
 K_HEALTH_LEN equ $ - k_health

@@ -24,7 +24,7 @@ USB_OUT ?= build/llm-asm-$(TARGET)-usb.img
 NVIDIA ?= build/open-gpu-kernel-modules-610.43.02
 NVPROBE := build/nvprobe
 
-.PHONY: all qwen35-efi iso usb-img media boot verify test-net clean fuzz fuzz-replay nvprobe nvprobe-audit bmnet bmnet-test netprobe netprobe-test bmload test-bmload bmload-test bmb-media bmb-blobs-test bmb bmb-audit bmb-audit-all bmb-sim-m1 bmb-sim-m2 ehsim ehsim-test m3blob m3sim m3hw m3hw-audit m5blob m5sim m5sim-test m5hw m5hw-audit
+.PHONY: all qwen35-efi iso usb-img media boot verify test-net test-bmb-tc clean fuzz fuzz-replay nvprobe nvprobe-audit bmnet bmnet-test netprobe netprobe-test bmload test-bmload bmload-test bmb-media bmb-blobs-test bmb bmb-audit bmb-audit-all bmb-sim-m1 bmb-sim-m2 ehsim ehsim-test m3blob m3sim m3hw m3hw-audit m5blob m5sim m5sim-test m5hw m5hw-audit
 
 NET_DEPS := $(wildcard hal/*.inc drivers/net_*/*.inc drivers/usb_xhci/*.inc net/*.inc)
 
@@ -397,6 +397,9 @@ build/rpc620.so: tests/rpc620.asm drivers/nvidia_ga10x/r610_rpc.asm drivers/nvid
 test-rpc620: build/rpc620.so
 	python3 tests/test_rpc620.py
 
+test-bmb-tc: build/native_bmb_tc
+	PYTHONDONTWRITEBYTECODE=1 python3 tests/test_bmb_tc.py build/native_bmb_tc
+
 build/%.o: $(DRV_DIR)/%.asm $(DRV_DIR)/r610_structs.inc build/.gsp-chip-$(GSP_CHIP) | build
 	nasm -Wall -Werror $(TARGET_DEFINES) -f elf64 $< -o $@
 
@@ -428,6 +431,11 @@ build/test_mouse: tests/native_mouse.asm mouse.inc os/wm_split.inc os/app_fs.inc
 build/native_http_sec: tests/native_http_sec.asm net/http_openai.inc net/net_data.inc net/net_state.inc net/tcp_layout.inc net/web_ui.inc hal/net_layout.inc state.inc os/tiny_c_state.inc build/nasm.flags | build
 	nasm -Werror $(NASMFLAGS) -f elf64 $< -o build/native_http_sec.o
 	ld -z noexecstack -o $@ build/native_http_sec.o
+
+# BMB engine build (-DBMB_ENGINE): non-stream tool-call detection, fit check, engine errors.
+build/native_bmb_tc: tests/native_bmb_tc.asm net/http_openai.inc net/net_data.inc net/net_state.inc net/tcp_layout.inc net/web_ui.inc hal/net_layout.inc state.inc os/tiny_c_state.inc build/nasm.flags | build
+	nasm -Werror $(NASMFLAGS) -f elf64 $< -o build/native_bmb_tc.o
+	ld -z noexecstack -o $@ build/native_bmb_tc.o
 
 build/native_json_gate: tests/native_json_gate.asm qwen35/json_gate.inc | build
 	nasm -Werror -f elf64 $< -o build/native_json_gate.o
@@ -461,12 +469,13 @@ test-net: build/test_rtl8168h build/test_arp build/test_tcp build/test_tcpc
 	build/test_tcp
 	build/test_tcpc
 
-verify: build/libgpu.so build/native build/test_tiny_c build/test_mouse build/native_http_sec build/native_json_gate build/native_sample_gate test-net
+verify: build/libgpu.so build/native build/test_tiny_c build/test_mouse build/native_http_sec build/native_bmb_tc build/native_json_gate build/native_sample_gate test-net
 	build/native "$(FIRMWARE)"
 	PYTHONDONTWRITEBYTECODE=1 python3 tests/verify.py "$(FIRMWARE)" "$(NVIDIA)" "$(TARGET)"
 	PYTHONDONTWRITEBYTECODE=1 python3 tests/test_tiny_c.py build/test_tiny_c
 	build/test_mouse
 	PYTHONDONTWRITEBYTECODE=1 python3 tests/test_http_security.py build/native_http_sec
+	PYTHONDONTWRITEBYTECODE=1 python3 tests/test_bmb_tc.py build/native_bmb_tc
 	PYTHONDONTWRITEBYTECODE=1 python3 tests/test_json_gate.py build/native_json_gate
 	build/native_sample_gate
 
