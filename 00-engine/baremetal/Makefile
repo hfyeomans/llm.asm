@@ -24,7 +24,7 @@ USB_OUT ?= build/llm-asm-$(TARGET)-usb.img
 NVIDIA ?= build/open-gpu-kernel-modules-610.43.02
 NVPROBE := build/nvprobe
 
-.PHONY: all qwen35-efi iso usb-img media boot verify test-net test-bmb-tc clean fuzz fuzz-replay nvprobe nvprobe-audit bmnet bmnet-test netprobe netprobe-test bmload test-bmload bmload-test bmb-media bmb-blobs-test bmb bmb-audit bmb-audit-all bmb-sim-m1 bmb-sim-m2 ehsim ehsim-test m3blob m3sim m3hw m3hw-audit m5blob m5sim m5sim-test m5hw m5hw-audit
+.PHONY: all qwen35-efi iso usb-img media boot verify test-net test-bmb-tc test-bmb-tc-m5 test-m5-prompt clean fuzz fuzz-replay nvprobe nvprobe-audit bmnet bmnet-test netprobe netprobe-test bmload test-bmload bmload-test bmb-media bmb-blobs-test bmb bmb-audit bmb-audit-all bmb-sim-m1 bmb-sim-m2 ehsim ehsim-test m3blob m3sim m3hw m3hw-audit m5blob m5sim m5sim-test m5hw m5hw-audit
 
 NET_DEPS := $(wildcard hal/*.inc drivers/net_*/*.inc drivers/usb_xhci/*.inc net/*.inc)
 
@@ -400,6 +400,12 @@ test-rpc620: build/rpc620.so
 test-bmb-tc: build/native_bmb_tc
 	PYTHONDONTWRITEBYTECODE=1 python3 tests/test_bmb_tc.py build/native_bmb_tc
 
+test-bmb-tc-m5: build/native_bmb_tc_m5
+	PYTHONDONTWRITEBYTECODE=1 python3 tests/test_bmb_tc_m5.py build/native_bmb_tc_m5
+
+test-m5-prompt: build/native_m5_prompt build/native_bmb_tc_m5 build/m5sim/synth-qwen35-moe.gguf
+	PYTHONDONTWRITEBYTECODE=1 python3 tests/test_m5_prompt.py build/native_m5_prompt build/native_bmb_tc_m5 build/m5sim/synth-qwen35-moe.gguf
+
 build/%.o: $(DRV_DIR)/%.asm $(DRV_DIR)/r610_structs.inc build/.gsp-chip-$(GSP_CHIP) | build
 	nasm -Wall -Werror $(TARGET_DEFINES) -f elf64 $< -o $@
 
@@ -437,6 +443,27 @@ build/native_bmb_tc: tests/native_bmb_tc.asm net/http_openai.inc net/net_data.in
 	nasm -Werror $(NASMFLAGS) -f elf64 $< -o build/native_bmb_tc.o
 	ld -z noexecstack -o $@ build/native_bmb_tc.o
 
+# M5 BMB engine build (-DBM_M5): Qwen3.5 XML tool calls and template history.
+build/native_bmb_tc_m5: tests/native_bmb_tc.asm net/http_openai.inc net/net_data.inc net/net_state.inc net/tcp_layout.inc net/web_ui.inc hal/net_layout.inc state.inc os/tiny_c_state.inc build/nasm.flags | build
+	nasm -Werror $(NASMFLAGS) -f elf64 -DBM_M5 $< -o build/native_bmb_tc_m5.o
+	ld -z noexecstack -o $@ build/native_bmb_tc_m5.o
+
+# Host test of m5/m5_prompt.inc + the real Qwen3.5 tokenizer on a GGUF.
+build/native_m5_prompt.o: tests/native_m5_prompt.asm m5/m5_prompt.inc ../kernels/sm86/qwen35-moe/host_tokenizer.asm ../kernels/sm86/qwen35-moe/gguf_qwen35.asm ../kernels/sm86/qwen35-moe/unicode.inc ../../shared/constants.inc | build
+	nasm -Werror -f elf64 -I m5 -I ../kernels/sm86/qwen35-moe -I ../../shared -I m3 $< -o $@
+
+build/native_m5_prompt_tokenizer.o: ../../shared/tokenizer.asm ../../shared/constants.inc ../../shared/isa.inc | build
+	nasm -Werror -f elf64 -I../../shared $< -o $@
+
+build/native_m5_prompt_syscalls.o: ../../shared/syscalls.asm | build
+	nasm -Werror -f elf64 -I../../shared $< -o $@
+
+build/native_m5_prompt_pretok.o: ../../shared/pretok.asm ../../shared/unicode.inc ../../shared/constants.inc | build
+	(cd ../../shared && nasm -Werror -f elf64 -o $(CURDIR)/$@ pretok.asm)
+
+build/native_m5_prompt: build/native_m5_prompt.o build/native_m5_prompt_tokenizer.o build/native_m5_prompt_pretok.o build/native_m5_prompt_syscalls.o
+	ld -z noexecstack -o $@ $^
+
 build/native_json_gate: tests/native_json_gate.asm qwen35/json_gate.inc | build
 	nasm -Werror -f elf64 $< -o build/native_json_gate.o
 	ld -z noexecstack -o $@ build/native_json_gate.o
@@ -469,13 +496,15 @@ test-net: build/test_rtl8168h build/test_arp build/test_tcp build/test_tcpc
 	build/test_tcp
 	build/test_tcpc
 
-verify: build/libgpu.so build/native build/test_tiny_c build/test_mouse build/native_http_sec build/native_bmb_tc build/native_json_gate build/native_sample_gate test-net
+verify: build/libgpu.so build/native build/test_tiny_c build/test_mouse build/native_http_sec build/native_bmb_tc build/native_bmb_tc_m5 build/native_m5_prompt build/native_json_gate build/native_sample_gate build/m5sim/synth-qwen35-moe.gguf test-net
 	build/native "$(FIRMWARE)"
 	PYTHONDONTWRITEBYTECODE=1 python3 tests/verify.py "$(FIRMWARE)" "$(NVIDIA)" "$(TARGET)"
 	PYTHONDONTWRITEBYTECODE=1 python3 tests/test_tiny_c.py build/test_tiny_c
 	build/test_mouse
 	PYTHONDONTWRITEBYTECODE=1 python3 tests/test_http_security.py build/native_http_sec
 	PYTHONDONTWRITEBYTECODE=1 python3 tests/test_bmb_tc.py build/native_bmb_tc
+	PYTHONDONTWRITEBYTECODE=1 python3 tests/test_bmb_tc_m5.py build/native_bmb_tc_m5
+	PYTHONDONTWRITEBYTECODE=1 python3 tests/test_m5_prompt.py build/native_m5_prompt build/native_bmb_tc_m5 build/m5sim/synth-qwen35-moe.gguf
 	PYTHONDONTWRITEBYTECODE=1 python3 tests/test_json_gate.py build/native_json_gate
 	build/native_sample_gate
 
@@ -705,7 +734,7 @@ $(M5B)/pretok.o: $(M3_SHARED)/pretok.asm $(M3_SHARED)/unicode.inc $(M3_SHARED)/c
 	mkdir -p $(@D)
 	(cd $(M3_SHARED) && nasm -Werror -f elf64 -P $(CURDIR)/m3/bm_syscall.mac pretok.asm -o $(CURDIR)/$@)
 
-$(M5B)/bm_qwen35_main.o: m5/bm_qwen35_main.asm m5/m5_device.asm m3/m3_env.inc $(M5B)/k_externs.inc \
+$(M5B)/bm_qwen35_main.o: m5/bm_qwen35_main.asm m5/m5_device.asm m5/m5_prompt.inc m3/m3_env.inc $(M5B)/k_externs.inc \
 		$(M3_SHARED)/constants.inc $(M3_DENSE)/nvrm_consts.inc $(M3_DENSE)/qmd_v5_table.inc \
 		$(wildcard $(M5_Q35)/host_*.asm $(M5_Q35)/gguf_*.asm $(M5_Q35)/*.inc)
 	mkdir -p $(@D)

@@ -30,6 +30,60 @@ _start:
     cmp qword [rsp],1
     je .reg
     mov rsi,[rsp+16]
+%ifdef BM_M5
+    cmp byte [rsi],'m'
+    jne .not_m5
+    cmp byte [rsi+1],'5'
+    jne .badcall
+    cmp byte [rsi+2],'t'
+    jne .m5_not_t
+    cmp byte [rsi+3],'a'                ; "m5tail" vs "m5tool"
+    je .m5_tail
+    lea rdi,[fixture_generate_m5tool]
+    jmp .reg
+.m5_not_t:
+    cmp byte [rsi+2],'w'
+    je .m5_ws
+    cmp byte [rsi+2],'p'
+    je .m5_params
+    cmp byte [rsi+2],'j'
+    je .m5_json
+    cmp byte [rsi+2],'e'
+    je .m5_empty
+    cmp byte [rsi+2],'u'
+    je .m5_unclosed
+    jmp .badcall
+.m5_ws:
+    lea rdi,[fixture_generate_m5ws]
+    jmp .reg
+.m5_params:
+    lea rdi,[fixture_generate_m5params]
+    jmp .reg
+.m5_json:
+    lea rdi,[fixture_generate_m5json]
+    jmp .reg
+.m5_empty:
+    lea rdi,[fixture_generate_m5empty]
+    jmp .reg
+.m5_unclosed:
+    lea rdi,[fixture_generate_m5unclosed]
+    jmp .reg
+.m5_tail:
+    lea rdi,[fixture_generate_m5tail]
+    jmp .reg
+.not_m5:
+    cmp byte [rsi],'d'
+    jne .not_dump
+    cmp byte [rsi+1],'u'
+    jne .not_dump
+    cmp byte [rsi+2],'m'
+    jne .not_dump
+    cmp byte [rsi+3],'p'
+    jne .not_dump
+    lea rdi,[fixture_generate_dump]
+    jmp .reg
+.not_dump:
+%endif
     cmp byte [rsi],'b'
     jne .not_b
     cmp byte [rsi+1],'i'                ; "big" vs "badcall"
@@ -168,6 +222,124 @@ fixture_generate_badcall:
     pop r12
     ret
 
+%ifdef BM_M5
+; One-line fixture generator: emit reply %1 with normal stats.
+%macro M5_FIXTURE 1
+    push r12
+    push r13
+    mov r12,rdi
+    mov r13,rsi
+    FIXTURE_STATS
+    lea rdi,[%1]
+    mov rsi,%1_len
+    mov rdx,r12
+    mov rcx,r13
+    call fixture_emit
+    xor eax,eax
+    pop r13
+    pop r12
+    ret
+%endmacro
+
+fixture_generate_m5tool:
+    M5_FIXTURE fixture_reply_m5tool
+fixture_generate_m5ws:
+    M5_FIXTURE fixture_reply_m5ws
+fixture_generate_m5params:
+    M5_FIXTURE fixture_reply_m5params
+fixture_generate_m5json:
+    M5_FIXTURE fixture_reply_m5json
+fixture_generate_m5empty:
+    M5_FIXTURE fixture_reply_m5empty
+fixture_generate_m5unclosed:
+    M5_FIXTURE fixture_reply_m5unclosed
+fixture_generate_m5tail:
+    M5_FIXTURE fixture_reply_m5tail
+
+; dump: write the parsed/rendered http_msgs to stderr as
+;   u32 count; count * { u32 role, u32 len, len bytes }
+; then emit a normal M5 XML tool-call reply so the HTTP path completes.
+fixture_generate_dump:
+    push r12
+    push r13
+    mov r12,rdi
+    mov r13,rsi
+    call fixture_dump_msgs
+    FIXTURE_STATS
+    lea rdi,[fixture_reply_m5tool]
+    mov rsi,fixture_reply_m5tool_len
+    mov rdx,r12
+    mov rcx,r13
+    call fixture_emit
+    xor eax,eax
+    pop r13
+    pop r12
+    ret
+
+; fixture_dump_msgs(rdi = req)
+fixture_dump_msgs:
+    push rbx
+    push rbp
+    push r12
+    push r13
+    mov r12,[rdi+HREQ_MSGS_PTR]
+    mov r13,[rdi+HREQ_MSG_COUNT]
+    mov eax,r13d
+    mov [rel dump_hdr],eax
+    lea rsi,[rel dump_hdr]
+    mov edx,4
+    call dump_write
+    xor ebx,ebx
+.lp:
+    cmp rbx,r13
+    jae .done
+    imul rax,rbx,HTTP_MSG_ENTRY_SZ
+    lea rbp,[r12+rax]
+    mov eax,[rbp]
+    mov [rel dump_hdr],eax
+    mov eax,[rbp+16]
+    mov [rel dump_hdr+4],eax
+    lea rsi,[rel dump_hdr]
+    mov edx,8
+    call dump_write
+    mov edx,[rbp+16]
+    test edx,edx
+    jz .next
+    mov rsi,[rbp+8]
+    call dump_write
+.next:
+    inc rbx
+    jmp .lp
+.done:
+    pop r13
+    pop r12
+    pop rbp
+    pop rbx
+    ret
+
+; dump_write(rsi = bytes, edx = len) -> all bytes to fd 2
+dump_write:
+    push rbx
+    mov ebx,edx
+    mov r8,rsi
+.lp:
+    test ebx,ebx
+    jz .done
+    mov eax,1
+    mov edi,2
+    mov rsi,r8
+    mov edx,ebx
+    syscall
+    test eax,eax
+    jle .done
+    add r8,rax
+    sub ebx,eax
+    jmp .lp
+.done:
+    pop rbx
+    ret
+%endif
+
 ; fail: no output, returns -1 (the M3 engine's prompt-rejected result).
 fixture_generate_fail:
     mov qword [rsi+HSTAT_PROMPT_TOKS],0
@@ -293,6 +465,54 @@ fixture_reply_badcall:
     db 'Hi <tool_call>{}</tool_call> and more'
 fixture_reply_badcall_len equ ($ - fixture_reply_badcall)
 
+%ifdef BM_M5
+fixture_reply_m5tool:
+    db 'Hello <tool_call>',10
+    db '<function=read_code>',10
+    db '</function>',10
+    db '</tool_call>'
+fixture_reply_m5tool_len equ ($ - fixture_reply_m5tool)
+
+fixture_reply_m5ws:
+    db 'Hi <tool_call>  ',10,9
+    db '<function=read_code> ',10
+    db ' </function>',10,32
+    db ' </tool_call>'
+fixture_reply_m5ws_len equ ($ - fixture_reply_m5ws)
+
+fixture_reply_m5params:
+    db '<tool_call>',10
+    db '<function=read_code>',10
+    db '<parameter=code>',10,'1',10,'</parameter>',10
+    db '</function>',10
+    db '</tool_call>'
+fixture_reply_m5params_len equ ($ - fixture_reply_m5params)
+
+fixture_reply_m5json:
+    db 'Hi <tool_call>',10
+    db '{"name":"read_code","arguments":{}}',10
+    db '</tool_call>'
+fixture_reply_m5json_len equ ($ - fixture_reply_m5json)
+
+fixture_reply_m5empty:
+    db '<tool_call>',10,'</tool_call>'
+fixture_reply_m5empty_len equ ($ - fixture_reply_m5empty)
+
+fixture_reply_m5unclosed:
+    db '<tool_call>',10
+    db '<function=read_code>',10
+    db '</tool_call>'
+fixture_reply_m5unclosed_len equ ($ - fixture_reply_m5unclosed)
+
+fixture_reply_m5tail:
+    db '<tool_call>',10
+    db '<function=read_code>',10
+    db '</function>',10
+    db 'JUNK',10
+    db '</tool_call>'
+fixture_reply_m5tail_len equ ($ - fixture_reply_m5tail)
+%endif
+
 k_big_pre:  db '<tool_call>{"name":"read_code","arguments":{"x":"'
 k_big_pre_len equ ($ - k_big_pre)
 k_big_post: db '"}}</tool_call>'
@@ -304,6 +524,7 @@ rx: times TCP_RX_BUF_CAP db 0
     db 0xa5
 
 section .bss
+dump_hdr: resd 2
 big_buf: resb BIG_PREFIX + k_big_pre_len + BIG_SLASHES + k_big_post_len
 %imacro reserve_align 1
     resb (-($-$$)) & (%1-1)

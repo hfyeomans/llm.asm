@@ -104,6 +104,20 @@ k_tc_hist_b:     db `", "arguments": `,0
 k_tc_hist_c:     db `}\n</tool_call>`,0
 k_tr_hist_a:     db `<tool_response>\n`     ; 16 bytes: HTTP_TR_PRE_LEN
 k_tr_hist_b:     db `\n</tool_response>`,0
+%ifdef BM_M5
+; Qwen3.5 chat template (tokenizer.chat_template of the qwen35moe GGUF) tool
+; text: tools first in the system turn, then the caller's system content; an
+; assistant tool call is XML inside <tool_call> with no parameters when the
+; tool takes none.
+k_tools_pre_m5:  db `# Tools\n\nYou have access to the following functions:\n\n<tools>`,0
+k_tools_post_m5: db `\n</tools>\n\nIf you choose to call a function ONLY reply in the following format with NO suffix:\n\n<tool_call>\n<function=example_function_name>\n<parameter=example_parameter_1>\nvalue_1\n</parameter>\n<parameter=example_parameter_2>\nThis is the value for the second parameter\nthat can span\nmultiple lines\n</parameter>\n</function>\n</tool_call>\n\n<IMPORTANT>\nReminder:\n- Function calls MUST follow the specified format: an inner <function=...></function> block must be nested within <tool_call></tool_call> XML tags\n- Required parameters MUST be specified\n- You may provide optional reasoning for your function call in natural language BEFORE the function call, but NOT after\n- If there is no function call available, answer the question like normal with your current knowledge and do not tell the user about function calls\n</IMPORTANT>`,0
+k_tc_hist_m5_a:  db `<tool_call>\n<function=`,0
+k_tc_hist_m5_b:  db `>\n</function>\n</tool_call>`,0
+k_fn_open:       db `<function=`
+k_fn_open_len equ $ - k_fn_open
+k_fn_close:      db `</function>`
+k_fn_close_len equ $ - k_fn_close
+%endif
 k_nl2:           db `\n\n`,0
 k_empty_obj:     db `{}`,0
 k_cf_nl_http:    db `\n`,0
