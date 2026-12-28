@@ -165,6 +165,14 @@ class BmbM5ToolCall(unittest.TestCase):
         msgs = parse_dump(err)
         self.assertEqual(msgs, [(0, TOOLS_TEXT + "\n\nBe concise."), (1, USER_MSG)])
 
+    def test_empty_system_content_skips_separator(self):
+        for content in ("", None):
+            _, err = self.run_harness(
+                "dump", body([{"role": "system", "content": content},
+                              {"role": "user", "content": USER_MSG}], tools=TOOLS))
+            msgs = parse_dump(err)
+            self.assertEqual(msgs, [(0, TOOLS_TEXT), (1, USER_MSG)], content)
+
     def test_tool_history_rendered(self):
         messages = [
             {"role": "user", "content": USER_MSG},

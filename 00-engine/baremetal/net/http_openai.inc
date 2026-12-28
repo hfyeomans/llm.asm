@@ -1455,6 +1455,9 @@ http_tools_render:
     jc .full
     cmp qword [http_msgs],0             ; caller system message first?
     jne .no_sys
+    mov rcx,[http_msgs+16]              ; empty/null system content: no separator
+    test rcx,rcx
+    jz .no_sys
     lea rsi,[k_nl2]
     call http_text_putz
     jc .full
