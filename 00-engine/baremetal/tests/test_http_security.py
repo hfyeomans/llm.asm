@@ -222,7 +222,7 @@ class HttpSecurity(unittest.TestCase):
             _, reply = self.chat(bad, 400, "words")
             self.assertIn("parameter", json.loads(reply)["error"]["message"], bad)
         for role, code in ((b"system", 0), (b"developer", 0), (b"user", 1), (b"assistant", 2),
-                           (b"developers", 1), (b"sys", 1)):
+                           (b"tool", 3), (b"developers", 1), (b"sys", 1)):
             body = b'{"messages":[{"role":"' + role + b'","content":"x"},{"role":"user","content":"hi"}]}'
             field = b"Content-Length: " + str(len(body)).encode()
             _, reply = self.exchange(request(CHAT, HOST, AUTH, CT, field, body=body), 200, "role")
@@ -371,9 +371,9 @@ class HttpSecurity(unittest.TestCase):
         self.assertEqual(msgs, [
             (1, "weather?"),
             (2, want),
-            (1, "<tool_response>\n4 C, rain\n</tool_response>"),
+            (3, "<tool_response>\n4 C, rain\n</tool_response>"),
             (2, "Checking the time.\n" + want2 + "\n" + want),
-            (1, "<tool_response>\nnoon\n</tool_response>"),
+            (3, "<tool_response>\nnoon\n</tool_response>"),
             (2, want2),
             (2, "plain"),
             (1, "thanks")])

@@ -93,11 +93,6 @@ k_sp:         db " ",0
 k_nl:         db 10,0
 newline:      db 10,0
 k_sys_bad:    db "M5 unhandled syscall ",0
-k_role_sys:   db "system",10
-k_role_user:  db "user",10
-k_role_asst:  db "assistant",10
-k_lf:         db 10
-k_double_lf:  db 10,10
 align 8
 d_sec_scale:  dq 1.0e9
 
@@ -369,90 +364,10 @@ m5_prefill_ids:
     pop rbx
     ret
 
-; ---------------------------------------------------------------------------
-; ChatML encoding helper: append role + content + <|im_end|>\n to rdi (out_ids).
-; m5_push_msg(rdi = out_cur, esi = role 0=sys/1=user/2=asst, rdx = text, rcx = len)
-; -> rdi = updated out_cur.
-; ---------------------------------------------------------------------------
-m5_push_msg:
-    push rbx
-    push rbp
-    push r12
-    push r13
-    push r14
-    push r15
-    mov r15,rdx                         ; text ptr
-    mov rbp,rcx                         ; text len
-    mov ebx,esi                         ; role
-    mov eax,[rel tok_start]
-    stosd
-    cmp ebx,0
-    je .sys
-    cmp ebx,2
-    je .asst
-    lea rsi,[rel k_role_user]
-    mov edx,5
-    jmp .role
-.sys:
-    lea rsi,[rel k_role_sys]
-    mov edx,7
-    jmp .role
-.asst:
-    lea rsi,[rel k_role_asst]
-    mov edx,10
-.role:
-    call encode_text
-    test rbp,rbp
-    jz .end_msg
-    mov rsi,r15
-    mov rdx,rbp
-    call encode_text
-.end_msg:
-    mov eax,[rel tok_end]
-    stosd
-    lea rsi,[rel k_lf]
-    mov edx,1
-    call encode_text
-    pop r15
-    pop r14
-    pop r13
-    pop r12
-    pop rbp
-    pop rbx
-    ret
-
-; Append assistant turn start with --no-think empty think block:
-;   <|im_start|>assistant\n<think>\n\n</think>\n\n
-; rdi = out_cur -> rdi = updated out_cur.
-m5_push_asst_nothink:
-    push rbx
-    push rbp
-    push r12
-    push r13
-    push r14
-    push r15
-    mov eax,[rel tok_start]
-    stosd
-    lea rsi,[rel k_role_asst]
-    mov edx,10
-    call encode_text
-    mov eax,[rel tok_think]
-    stosd
-    lea rsi,[rel k_double_lf]
-    mov edx,2
-    call encode_text
-    mov eax,[rel tok_think_end]
-    stosd
-    lea rsi,[rel k_double_lf]
-    mov edx,2
-    call encode_text
-    pop r15
-    pop r14
-    pop r13
-    pop r12
-    pop rbp
-    pop rbx
-    ret
+; ChatML / Qwen3.5 prompt helpers (m5_push_msg, m5_push_asst_nothink,
+; m5_push_asst_msg, m5_build_prompt) live in m5/m5_prompt.inc so the host
+; serialization/tokenization tests exercise the same code.
+%include "m5_prompt.inc"
 
 ; ---------------------------------------------------------------------------
 ; m5_selftest: Prompt A (--no-think "Name the capital of France.", -n 32).
@@ -741,38 +656,18 @@ bm_qwen35_generate:
 
     call m5_clear_state
 
-    ; Encode all messages in full into text_ids (guard only text_ids buffer capacity;
-    ; enforce max_seq on the resulting token count after BPE tokenization).
-    lea rdi,[rel text_ids]
-    mov r13,[r12+HREQ_MSGS_PTR]
-    mov rbx,[r12+HREQ_MSG_COUNT]
-.msg_lp:
-    test rbx,rbx
-    jz .msg_done
-    mov esi,[r13+0]                     ; role: 0=sys, 1=user, 2=asst
-    mov rdx,[r13+8]                     ; text_ptr
-    mov rcx,[r13+16]                    ; text_len
-    lea rax,[rel text_ids]
-    mov r8,rdi
-    sub r8,rax
-    shr r8,2                            ; tokens written so far
-    mov eax,M5_TEXT_CAP - 64
-    cmp r8,rax
-    jae .msg_done
-    sub rax,r8
-    cmp rcx,rax
-    jbe .len_ok
-    mov rcx,rax
-.len_ok:
-    call m5_push_msg
-    add r13,HTTP_MSG_ENTRY_SZ
-    dec rbx
-    jmp .msg_lp
-.msg_done:
-    call m5_push_asst_nothink
-    lea rax,[rel text_ids]
-    sub rdi,rax
-    shr rdi,2
+    ; Build the Qwen3.5 ChatML prompt (m5/m5_prompt.inc): messages, the empty
+    ; think block for assistant turns after the last real user query, and the
+    ; generation prompt; content is encode_raw so tool tags stay single tokens.
+    ; The builder guards text_ids capacity and max_seq is checked below.
+    lea rdx,[rel text_ids]
+    mov rdi,[r12+HREQ_MSGS_PTR]
+    mov rsi,[r12+HREQ_MSG_COUNT]
+    call m5_build_prompt
+    lea rcx,[rel text_ids]
+    sub rax,rcx
+    shr rax,2
+    mov rdi,rax
     test rdi,rdi
     jz .zero_out
     mov [r14+HSTAT_PROMPT_TOKS],rdi

@@ -1145,6 +1145,9 @@ http_parse_tool_calls:
     push r13
     push r14
     mov rbp,rdx                         ; nonzero: something precedes the next call
+%ifdef BM_M5
+    mov byte [http_tc_hist],0           ; no history call written for this message yet
+%endif
     inc rsi
 .arr:
     call json_skip_ws
@@ -1227,6 +1230,102 @@ http_parse_tool_calls:
 .call_end:
     test r13,r13
     jz .arr                             ; no function name: nothing to show the model
+%ifdef BM_M5
+    ; Qwen3.5 template XML history: <tool_call>\n<function=NAME>\n</function>\n</tool_call>
+    ; Bounded to no-argument calls: arguments must be empty or "{}".
+    mov rbx,rsi                         ; save the request parse cursor
+    lea rsi,[http_gen_buf+HTTP_TC_NAME_CAP]
+    mov rcx,r14
+.m5_ws1:
+    test rcx,rcx
+    jz .m5_args_ok
+    mov al,[rsi]
+    cmp al,' '
+    je .m5_adv1
+    cmp al,9
+    je .m5_adv1
+    cmp al,10
+    je .m5_adv1
+    cmp al,13
+    je .m5_adv1
+    jmp .m5_obj
+.m5_adv1:
+    inc rsi
+    dec rcx
+    jmp .m5_ws1
+.m5_obj:
+    cmp al,'{'
+    jne .bad
+    inc rsi
+    dec rcx
+.m5_ws2:
+    test rcx,rcx
+    jz .bad
+    mov al,[rsi]
+    cmp al,' '
+    je .m5_adv2
+    cmp al,9
+    je .m5_adv2
+    cmp al,10
+    je .m5_adv2
+    cmp al,13
+    je .m5_adv2
+    cmp al,'}'
+    jne .bad
+    inc rsi
+    dec rcx
+.m5_ws3:
+    test rcx,rcx
+    jz .m5_args_ok
+    mov al,[rsi]
+    cmp al,' '
+    je .m5_adv3
+    cmp al,9
+    je .m5_adv3
+    cmp al,10
+    je .m5_adv3
+    cmp al,13
+    je .m5_adv3
+    jmp .bad
+.m5_adv2:
+    inc rsi
+    dec rcx
+    jmp .m5_ws2
+.m5_adv3:
+    inc rsi
+    dec rcx
+    jmp .m5_ws3
+.m5_args_ok:
+    mov rdi,[http_msg_text_cur]
+    cmp byte [http_tc_hist],0
+    je .m5_first
+    lea rsi,[k_cf_nl_http]              ; later calls
+    call http_text_putz
+    jc .full
+    jmp .m5_pre
+.m5_first:
+    mov byte [http_tc_hist],1
+    test rbp,rbp
+    jz .m5_pre
+    lea rsi,[k_nl2]                     ; first call after non-empty content
+    call http_text_putz
+    jc .full
+.m5_pre:
+    lea rsi,[k_tc_hist_m5_a]
+    call http_text_putz
+    jc .full
+    lea rsi,[http_gen_buf]
+    mov rcx,r13
+    call http_text_put
+    jc .full
+    lea rsi,[k_tc_hist_m5_b]
+    call http_text_putz
+    jc .full
+    mov [http_msg_text_cur],rdi
+    mov ebp,1
+    mov rsi,rbx                         ; restore the request parse cursor
+    jmp .arr
+%else
     push rsi
     mov rdi,[http_msg_text_cur]
     test rbp,rbp
@@ -1261,6 +1360,7 @@ http_parse_tool_calls:
     mov ebp,1
     pop rsi
     jmp .arr
+%endif
 .arr_end:
     inc rsi
     mov eax,1
@@ -1288,6 +1388,124 @@ http_parse_tool_calls:
 ; http_req_tools. Does nothing with tool_choice "none" or an empty list.
 ; ----------------------------------------------------------------------------
 http_tools_render:
+%ifdef BM_M5
+    ; Qwen3.5 chat template: the system turn starts with "# Tools ... <tools>"
+    ; and the tool definitions, then the caller's own system content (after
+    ; "\n\n") if the request supplied one.
+    push rbx
+    push r12
+    push r13
+    push r14
+    mov rsi,[http_req_tools_ptr]
+    test rsi,rsi
+    jz .ok
+    cmp byte [http_req_tc_none],0
+    jne .ok
+    push rsi
+    inc rsi
+    call json_skip_ws
+    cmp rsi,r15
+    jae .empty_pop
+    cmp byte [rsi],']'
+    je .empty_pop
+    pop rsi
+    mov r12,[http_msg_text_cur]         ; the new system text starts here
+    mov rdi,r12
+    xor r13d,r13d                       ; definitions written
+    push rsi
+    lea rsi,[k_tools_pre_m5]
+    call http_text_putz
+    jc .full_pop
+    pop rsi
+    inc rsi                             ; past '['
+.arr:
+    call json_skip_ws
+    cmp rsi,r15
+    jae .arr_end
+    cmp byte [rsi],']'
+    je .arr_end
+    cmp byte [rsi],','
+    jne .elem
+    inc rsi
+    jmp .arr
+.elem:
+    mov rbx,rsi
+    push rdi
+    call json_skip_value
+    pop rdi
+    mov r14,rsi
+    sub r14,rbx
+    jz .arr_end                         ; no progress: malformed
+    push rsi
+    lea rsi,[k_cf_nl_http]              ; template: "\n" before each tool JSON
+    call http_text_putz
+    jc .full_pop
+    mov rsi,rbx
+    mov rcx,r14
+    call http_text_put
+    jc .full_pop
+    pop rsi
+    inc r13d
+    jmp .arr
+.arr_end:
+    test r13d,r13d
+    jz .ok                              ; "tools": []
+    lea rsi,[k_tools_post_m5]
+    call http_text_putz
+    jc .full
+    cmp qword [http_msgs],0             ; caller system message first?
+    jne .no_sys
+    mov rcx,[http_msgs+16]              ; empty/null system content: no separator
+    test rcx,rcx
+    jz .no_sys
+    lea rsi,[k_nl2]
+    call http_text_putz
+    jc .full
+    mov rsi,[http_msgs+8]
+    mov rcx,[http_msgs+16]
+    call http_text_put
+    jc .full
+.no_sys:
+    mov [http_msg_text_cur],rdi
+    sub rdi,r12
+    cmp qword [http_msgs],0
+    je .set
+    ; no system message: make room for one in front
+    mov rcx,[http_req_msg_count]
+    cmp rcx,HTTP_MAX_MSGS
+    jae .full
+    inc qword [http_req_msg_count]
+    imul rcx,rcx,HTTP_MSG_ENTRY_SZ
+    push rdi
+    lea rsi,[http_msgs]
+    lea rsi,[rsi+rcx-1]
+    lea rdi,[rsi+HTTP_MSG_ENTRY_SZ]
+    std
+    rep movsb
+    cld
+    pop rdi
+    mov qword [http_msgs],0
+.set:
+    mov [http_msgs+8],r12
+    mov [http_msgs+16],rdi
+    mov byte [http_req_tools],1
+.ok:
+    mov eax,1
+    jmp .out
+.empty_pop:
+    pop rsi
+    jmp .ok
+.full_pop:
+    pop rsi
+.full:
+    xor eax,eax
+.out:
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+%else
     push rbx
     push r12
     push r13
@@ -1398,6 +1616,7 @@ http_tools_render:
     pop r12
     pop rbx
     ret
+%endif
 
 ; ----------------------------------------------------------------------------
 ; http_tc_extract() -> eax = 1 when the model's call at http_tc_ptr / http_tc_len is
@@ -1405,6 +1624,81 @@ http_tools_render:
 ; arguments' span to http_tc_args_ptr / _len ("{}" when left out). 0 = not usable.
 ; ----------------------------------------------------------------------------
 http_tc_extract:
+%ifdef BM_M5
+    ; Qwen3.5 XML form inside <tool_call>: <function=NAME>\n</function>, with
+    ; optional surrounding whitespace and no parameters. Sets the name and
+    ; leaves arguments "{}"; any other text is rejected (0).
+    push r12
+    push r15
+    mov rsi,[http_tc_ptr]
+    test rsi,rsi
+    jz .no
+    mov r15,rsi
+    add r15,[http_tc_len]
+    mov dword [http_tc_name_len],0
+    lea rax,[k_empty_obj]
+    mov [http_tc_args_ptr],rax
+    mov qword [http_tc_args_len],2
+    call json_skip_ws
+    lea rax,[rsi+k_fn_open_len]
+    cmp rax,r15
+    ja .no
+    mov rdi,rsi
+    lea rsi,[k_fn_open]
+    mov ecx,k_fn_open_len
+    repe cmpsb
+    jne .no
+    mov rsi,rdi                         ; past "<function="
+    mov r12,rsi
+.name_lp:
+    cmp rsi,r15
+    jae .no
+    movzx eax,byte [rsi]
+    cmp al,'>'
+    je .name_end
+    cmp al,0x20
+    jbe .no                             ; whitespace/control in the name
+    cmp al,'<'
+    je .no
+    inc rsi
+    mov rax,rsi
+    sub rax,r12
+    cmp rax,127
+    jbe .name_lp
+    jmp .no
+.name_end:
+    mov rax,rsi
+    sub rax,r12
+    test rax,rax
+    jz .no
+    mov [http_tc_name_len],eax
+    lea rdi,[http_tc_name]
+    mov rsi,r12
+    mov rcx,rax
+    rep movsb
+    inc rsi                             ; past '>'
+    call json_skip_ws
+    lea rax,[rsi+k_fn_close_len]
+    cmp rax,r15
+    ja .no
+    mov rdi,rsi
+    lea rsi,[k_fn_close]
+    mov ecx,k_fn_close_len
+    repe cmpsb
+    jne .no
+    mov rsi,rdi
+    call json_skip_ws
+    cmp rsi,r15
+    jne .no                             ; parameters or trailing text: reject
+    mov eax,1
+    jmp .out
+.no:
+    xor eax,eax
+.out:
+    pop r15
+    pop r12
+    ret
+%else
     push r12
     push r15
     mov rsi,[http_tc_ptr]
@@ -1465,6 +1759,7 @@ http_tc_extract:
     pop r15
     pop r12
     ret
+%endif
 
 ; http_put_tool_call(rdi=dst, r14=limit, edx=1 in a streamed delta) -> rdi
 ;   "tool_calls":[{"id":"call_<n>","type":"function","function":{"name":..,"arguments":".."}}]
@@ -2197,8 +2492,9 @@ http_parse_chat_json:
     jae .mobj_no_tr_pre
     add qword [http_msg_text_cur],HTTP_TR_PRE_LEN   ; room for a tool result's opening tag
 .mobj_no_tr_pre:
-    mov r14,[http_msg_text_cur]         ; text_ptr: content and tool calls, in key order
+    mov r14,[http_msg_text_cur]         ; text_ptr: content and tool calls, rendered content first
     xor ebx,ebx                         ; text_len
+    mov qword [http_tc_arr_ptr],0       ; no assistant tool_calls field seen yet
 
 .mfield_lp:
     call json_skip_ws
@@ -2314,13 +2610,12 @@ http_parse_chat_json:
     jz .skip_mval
     cmp byte [rsi],'['
     jne .skip_mval                      ; null
-    mov rdx,rbx
-    call http_parse_tool_calls          ; appends the calls as text
+    ; JSON object keys have no order: remember the array and render the calls
+    ; after the message content at .mobj_end.
+    mov [http_tc_arr_ptr],rsi
+    call json_skip_value
     test eax,eax
-    js .fail
-    jz .too_large
-    mov rbx,[http_msg_text_cur]
-    sub rbx,r14
+    jz .fail
     jmp .mfield_lp
 
 .chk_content_arr:
@@ -2411,10 +2706,24 @@ http_parse_chat_json:
 
 .mobj_end:
     inc rsi                             ; consume '}'
+    cmp qword [http_tc_arr_ptr],0
+    je .no_deferred_tc
+    push rsi
+    mov rdx,rbx
+    mov rsi,[http_tc_arr_ptr]
+    call http_parse_tool_calls          ; appends the calls after the content
+    pop rsi
+    test eax,eax
+    js .fail
+    jz .too_large
+    mov rbx,[http_msg_text_cur]
+    sub rbx,r14
+    mov qword [http_tc_arr_ptr],0
+.no_deferred_tc:
     cmp r13d,3
     jne .m_store
-    ; A tool result goes to the model as a user turn: <tool_response>\n...\n</tool_response>
-    mov r13d,1
+    ; A tool result keeps role 3 and wraps its content: the M5 prompt builder
+    ; groups tool turns by role; M3 renders role 3 as a user turn.
     lea rdi,[r14+rbx]
     lea rax,[rdi+20]
     lea rdx,[http_msg_text_buf + HTTP_MSG_TEXT_CAP - 1]
@@ -3148,6 +3457,17 @@ http_bmb_tool_call:
     inc ebx
     jmp .find_open
 .found:
+%ifdef BM_M5
+    ; Qwen3.5 asks for NO suffix: only whitespace may follow </tool_call>.
+    lea rax,[rdx+12]
+.m5_trail:
+    cmp rax,r12
+    jae .trim_l
+    cmp byte [r13+rax],0x20
+    ja .next_i
+    inc rax
+    jmp .m5_trail
+%endif
 .trim_l:
     cmp r14,rdx
     jae .next_i
