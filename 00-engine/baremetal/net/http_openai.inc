@@ -3425,6 +3425,10 @@ http_handle_chat:
 .ns_trunc:
     cmp dword [http_gen_trunc],0
     je .ns_finish_ok
+%ifdef BMB_ENGINE
+    cmp qword [http_gen_stats+HSTAT_FINISH],4
+    je .ns_finish_ok                    ; accepted tool call: keep tool_calls
+%endif
     mov qword [http_gen_stats+HSTAT_FINISH],1
 .ns_finish_ok:
 

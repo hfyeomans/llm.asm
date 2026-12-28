@@ -110,6 +110,14 @@ class BmbToolCall(unittest.TestCase):
         r = self.exchange("fail", body(), status=400)
         self.assertIn("context window", r["error"]["message"])
 
+    def test_truncated_tail_keeps_tool_call(self):
+        # A complete call followed by 33 KiB of text overflows the 32 KiB
+        # collector; the accepted call must keep finish_reason=tool_calls.
+        msg, finish = self.message(self.exchange("over", body(tools=TOOLS)))
+        self.assertEqual(finish, "tool_calls")
+        self.assertEqual(msg.get("content"), "Hello")
+        self.assertEqual(msg["tool_calls"][0]["function"]["name"], "read_code")
+
     def test_stream_sends_text(self):
         headers, raw = self.exchange_raw("tool", body(stream=True))
         self.assertIn(b"text/event-stream", headers.lower())

@@ -45,6 +45,10 @@ _start:
 .not_f:
     cmp byte [rsi],'t'
     je .reg
+    cmp byte [rsi],'o'
+    jne .badcall
+    lea rdi,[fixture_generate_over]
+    jmp .reg
 .badcall:
     lea rdi,[fixture_generate_badcall]
     jmp .reg
@@ -182,6 +186,35 @@ fixture_generate_fault:
     mov rax,-2
     ret
 
+; over: complete tool call first, then 33 KiB of 'a' that overflows the
+; non-stream collector (http_gen_trunc = 1).
+fixture_generate_over:
+    push rbx
+    push r12
+    push r13
+    mov r12,rdi
+    mov r13,rsi
+    FIXTURE_STATS
+    lea rdi,[fixture_reply_tool]
+    mov rsi,fixture_reply_tool_len
+    mov rdx,r12
+    mov rcx,r13
+    call fixture_emit
+    mov ebx,33
+.ov:
+    lea rdi,[k_aaa]
+    mov esi,1024
+    mov rdx,r12
+    mov rcx,r13
+    call fixture_emit
+    dec ebx
+    jnz .ov
+    xor eax,eax
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
 ; big: builds the reply in big_buf and streams it.
 fixture_generate_big:
     push rbx
@@ -264,6 +297,7 @@ k_big_pre:  db '<tool_call>{"name":"read_code","arguments":{"x":"'
 k_big_pre_len equ ($ - k_big_pre)
 k_big_post: db '"}}</tool_call>'
 k_big_post_len equ ($ - k_big_post)
+k_aaa:      times 1024 db 'a'
 
 section .data
 rx: times TCP_RX_BUF_CAP db 0
