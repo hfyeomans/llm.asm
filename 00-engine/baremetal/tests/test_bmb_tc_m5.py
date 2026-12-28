@@ -52,6 +52,7 @@ REPLY_M5JSON = 'Hi <tool_call>\n{"name":"read_code","arguments":{}}\n</tool_call
 REPLY_M5EMPTY = "<tool_call>\n</tool_call>"
 REPLY_M5UNCLOSED = "<tool_call>\n<function=read_code>\n</tool_call>"
 REPLY_M5TAIL = "<tool_call>\n<function=read_code>\n</function>\nJUNK\n</tool_call>"
+REPLY_M5SUFFIX = "Hello <tool_call>\n<function=read_code>\n</function>\n</tool_call>JUNK"
 
 
 def body(messages, **extra):
@@ -143,6 +144,13 @@ class BmbM5ToolCall(unittest.TestCase):
             "m5tail", body([{"role": "user", "content": USER_MSG}], tools=TOOLS))[0])
         self.assertEqual(finish, "stop")
         self.assertEqual(msg.get("content"), REPLY_M5TAIL)
+        self.assertNotIn("tool_calls", msg)
+
+    def test_outer_suffix_rejected(self):
+        msg, finish = self.message(self.run_harness(
+            "m5suffix", body([{"role": "user", "content": USER_MSG}], tools=TOOLS))[0])
+        self.assertEqual(finish, "stop")
+        self.assertEqual(msg.get("content"), REPLY_M5SUFFIX)
         self.assertNotIn("tool_calls", msg)
 
     def test_no_tools_leaves_xml_text(self):

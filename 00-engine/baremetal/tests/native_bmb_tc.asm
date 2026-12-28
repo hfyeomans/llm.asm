@@ -52,7 +52,12 @@ _start:
     je .m5_empty
     cmp byte [rsi+2],'u'
     je .m5_unclosed
+    cmp byte [rsi+2],'s'
+    je .m5_suffix
     jmp .badcall
+.m5_suffix:
+    lea rdi,[fixture_generate_m5suffix]
+    jmp .reg
 .m5_ws:
     lea rdi,[fixture_generate_m5ws]
     jmp .reg
@@ -255,6 +260,8 @@ fixture_generate_m5unclosed:
     M5_FIXTURE fixture_reply_m5unclosed
 fixture_generate_m5tail:
     M5_FIXTURE fixture_reply_m5tail
+fixture_generate_m5suffix:
+    M5_FIXTURE fixture_reply_m5suffix
 
 ; dump: write the parsed/rendered http_msgs to stderr as
 ;   u32 count; count * { u32 role, u32 len, len bytes }
@@ -477,7 +484,7 @@ fixture_reply_m5ws:
     db 'Hi <tool_call>  ',10,9
     db '<function=read_code> ',10
     db ' </function>',10,32
-    db ' </tool_call>'
+    db ' </tool_call>',10,32,32
 fixture_reply_m5ws_len equ ($ - fixture_reply_m5ws)
 
 fixture_reply_m5params:
@@ -511,6 +518,13 @@ fixture_reply_m5tail:
     db 'JUNK',10
     db '</tool_call>'
 fixture_reply_m5tail_len equ ($ - fixture_reply_m5tail)
+
+fixture_reply_m5suffix:
+    db 'Hello <tool_call>',10
+    db '<function=read_code>',10
+    db '</function>',10
+    db '</tool_call>JUNK'
+fixture_reply_m5suffix_len equ ($ - fixture_reply_m5suffix)
 %endif
 
 k_big_pre:  db '<tool_call>{"name":"read_code","arguments":{"x":"'

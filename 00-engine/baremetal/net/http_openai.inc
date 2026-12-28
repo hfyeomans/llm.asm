@@ -3457,6 +3457,17 @@ http_bmb_tool_call:
     inc ebx
     jmp .find_open
 .found:
+%ifdef BM_M5
+    ; Qwen3.5 asks for NO suffix: only whitespace may follow </tool_call>.
+    lea rax,[rdx+12]
+.m5_trail:
+    cmp rax,r12
+    jae .trim_l
+    cmp byte [r13+rax],0x20
+    ja .next_i
+    inc rax
+    jmp .m5_trail
+%endif
 .trim_l:
     cmp r14,rdx
     jae .next_i
